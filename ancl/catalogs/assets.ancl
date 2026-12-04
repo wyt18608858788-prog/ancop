@@ -1,0 +1,32 @@
+type OnHand<Depot,Item>: decimal;
+type Reserved<Depot,Item>: decimal;
+type Available<Depot,Item>: decimal;
+
+capability ReadOnHand<D,I>@1 {
+    input {}
+    output result: OnHand<$D,$I>;
+    effect: read;
+    permission: assets.read;
+}
+implement ReadOnHand@1 = bin.onhand;
+
+capability ReadReserved<D,I>@1 {
+    input {}
+    output result: Reserved<$D,$I>;
+    effect: read;
+    permission: assets.read;
+}
+implement ReadReserved@1 = bin.reserved;
+
+capability CountAvailable<D,I>@1 {
+    input {
+        onhand: OnHand<$D,$I>;
+        reserved: Reserved<$D,$I>;
+    }
+    output result: Available<$D,$I>;
+    effect: pure;
+    require $D == Depot1;
+    require nonnegative(onhand);
+    require nonnegative(reserved);
+}
+implement CountAvailable@1 = inventory.subtract;

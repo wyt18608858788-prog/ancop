@@ -1,0 +1,7 @@
+use finance;
+goal Quarterly {
+    output: Report<H1,Q1,Accrual,CNY>;
+    allow: pure, read;
+    resolve: registry;
+    compose: auto;
+}

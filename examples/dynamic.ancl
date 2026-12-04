@@ -1,0 +1,9 @@
+use finance;
+given revenue: Revenue<H1,Q1,Accrual,CNY>;
+given expense: Expense<?,Q1,Accrual,CNY>;
+goal Dynamic {
+    output: Surplus<H1,Q1,Accrual,CNY>;
+    allow: pure;
+    resolve: registry;
+    compose: auto;
+}

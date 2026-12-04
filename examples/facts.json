@@ -1,0 +1,4 @@
+{
+  "revenue": {"type": "Revenue", "attrs": ["H1", "Q1", "Accrual", "CNY"], "decimal": "1250.00"},
+  "expense": {"type": "Expense", "attrs": ["H1", "Q1", "Accrual", "CNY"], "decimal": "950.00"}
+}

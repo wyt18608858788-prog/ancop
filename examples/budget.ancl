@@ -1,0 +1,7 @@
+use finance;
+goal BudgetQuery {
+    output: BudgetSpend<H1,Q1,Budget,CNY>;
+    allow: read;
+    resolve: registry;
+    compose: auto;
+}

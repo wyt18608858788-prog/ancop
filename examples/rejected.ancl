@@ -1,0 +1,7 @@
+use finance;
+goal WriteIsDisabled {
+    output: Published<H1,Q1,Accrual,CNY>;
+    allow: pure, read, external;
+    resolve: registry;
+    compose: auto;
+}

@@ -1,0 +1,81 @@
+# Invented accounting data and capabilities. Attributes are nominal and positional.
+type Revenue<Org,Period,Basis,Currency>: decimal;
+type Expense<Org,Period,Basis,Currency>: decimal;
+type BudgetSpend<Org,Period,Basis,Currency>: decimal;
+type Surplus<Org,Period,Basis,Currency>: decimal;
+type Reference<Org,Period,Basis,Currency>: decimal;
+type CheckedSurplus<Org,Period,Basis,Currency>: decimal;
+type Report<Org,Period,Basis,Currency>: text;
+type Published<Org,Period,Basis,Currency>: text;
+
+capability ReadRevenue<O,P,C>@1 {
+    input {}
+    output result: Revenue<$O,$P,Accrual,$C>;
+    effect: read;
+    permission: finance.ledger;
+}
+implement ReadRevenue@1 = alpha.revenue;
+
+capability ReadExpense<O,P,C>@1 {
+    input {}
+    output result: Expense<$O,$P,Accrual,$C>;
+    effect: read;
+    permission: finance.ledger;
+}
+implement ReadExpense@1 = alpha.expense;
+implement ReadExpense@1 = beta.expense;
+
+capability ReadBudgetSpend<O,P,C>@1 {
+    input {}
+    output result: BudgetSpend<$O,$P,Budget,$C>;
+    effect: read;
+    permission: finance.budget;
+}
+implement ReadBudgetSpend@1 = alpha.budget;
+
+capability CalculateSurplus<O,P,C>@1 {
+    input {
+        revenue: Revenue<$O,$P,Accrual,$C>;
+        expense: Expense<$O,$P,Accrual,$C>;
+    }
+    output result: Surplus<$O,$P,Accrual,$C>;
+    effect: pure;
+    require nonnegative(revenue);
+    require nonnegative(expense);
+}
+implement CalculateSurplus@1 = finance.subtract;
+
+capability ReadReference<O,P,C>@1 {
+    input {}
+    output result: Reference<$O,$P,Accrual,$C>;
+    effect: read;
+    permission: finance.reference;
+}
+implement ReadReference@1 = archive.close;
+
+capability Reconcile<O,P,C>@1 {
+    input {
+        surplus: Surplus<$O,$P,Accrual,$C>;
+        reference: Reference<$O,$P,Accrual,$C>;
+    }
+    output result: CheckedSurplus<$O,$P,Accrual,$C>;
+    effect: pure;
+    verify unchanged(result, surplus);
+    verify equal(result, reference);
+}
+implement Reconcile@1 = finance.reconcile;
+
+capability FormatReport<O,P,C>@1 {
+    input { checked: CheckedSurplus<$O,$P,Accrual,$C>; }
+    output result: Report<$O,$P,Accrual,$C>;
+    effect: pure;
+}
+implement FormatReport@1 = finance.format;
+
+# Expressible in the language and intentionally has no executable binding.
+capability Publish<O,P,C>@1 {
+    input { report: Report<$O,$P,Accrual,$C>; }
+    output result: Published<$O,$P,Accrual,$C>;
+    effect: external;
+    permission: finance.publish;
+}

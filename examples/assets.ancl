@@ -1,0 +1,7 @@
+use assets;
+goal Stock {
+    output: Available<Depot1,Gloves>;
+    allow: pure, read;
+    resolve: registry;
+    compose: auto;
+}
