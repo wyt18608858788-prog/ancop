@@ -18,7 +18,8 @@ def encode(value):
     if isinstance(value, frozenset):
         return sorted(value)
     if isinstance(value, Decimal):
-        return str(value)
+        # A Decimal string round-trips the sign, coefficient and exponent.
+        return Decimal.__str__(value)
     raise TypeError(f"cannot serialize {type(value).__name__}")
 
 

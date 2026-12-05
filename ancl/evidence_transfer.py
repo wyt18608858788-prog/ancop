@@ -1,7 +1,8 @@
 """Check host-declared evidence correspondences against concrete endpoints."""
 from decimal import Decimal
 
-from .evidence import Evidence, EvidenceTarget, EvidenceTransfer, FieldProjection, SemanticIdentity
+from .evidence import (Evidence, EvidenceTarget, EvidenceTransfer, FieldProjection, SemanticIdentity,
+                       scalar_representation, scalar_representation_equal, scalar_value_equal)
 from .semantics import RuntimeErrorANCL
 
 
@@ -27,7 +28,7 @@ def read_endpoint(identity, value, reader):
         field_value = reader(value)
     except Exception as error:
         return None, f"host field reader failed ({type(error).__name__})"
-    if isinstance(field_value, str) or (isinstance(field_value, Decimal) and field_value.is_finite()):
+    if scalar_representation(field_value) is not None:
         return field_value, None
     return None, "host field reader must return text or a finite decimal"
 
@@ -48,7 +49,9 @@ def check_mapping(mapping, source, target, impl, bindings, types):
     right, reason = read_endpoint(mapping.target, target.value, mapping.read_target)
     if reason:
         return None, reason
-    if type(left) is not type(right) or left != right:
+    if not scalar_representation_equal(left, right):
+        if scalar_value_equal(left, right):
+            return None, "source and target evidence representations differ"
         return None, "source and target evidence values differ"
     source_ep = EvidenceTarget.identified(bindings[port], source.value, mapping.source,
                                           left if mapping.source.field is not None else None)
@@ -65,13 +68,17 @@ def checked_mappings(impl, inputs, target, mappings, bindings, types):
         relation, reason = check_mapping(mapping, source, target, impl, bindings, types)
         if relation is not None:
             relations.append(relation)
+        applies_to = relation.target if relation is not None else None
+        if applies_to is None and mapping.target.field is not None and mapping.target.whole() == target.identity:
+            # Identify the attempted slot without recording an unvalidated field reading.
+            applies_to = EvidenceTarget.identified(target.record, target.value, mapping.target)
         checks.append(Evidence(
             "projection" if mapping.target.field is not None else "correspondence",
             target.record, f"host correspondence {impl}/{port}",
             (bindings[port],) if port in bindings else (),
             "PASSED" if relation is not None else "UNVERIFIED", target.value.attrs,
             limitations=(reason,) if reason else (),
-            applies_to=relation.target if relation is not None else None,
+            applies_to=applies_to,
             basis_correspondences=(relation,) if relation is not None else ()
         ))
     return tuple(relations), tuple(checks)

@@ -3,7 +3,8 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from .checker import check_plan
-from .evidence import Evidence, EvidenceTarget, EvidenceTransfer, Lineage, SemanticIdentity, assess_independence
+from .evidence import (Evidence, EvidenceTarget, EvidenceTransfer, Lineage, SemanticIdentity, assess_independence,
+                       scalar_representation_equal, scalar_value_equal)
 from .evidence_transfer import checked_mappings, legacy_projection_check, value_identity
 from .ir import atom, slot
 from .semantics import RuntimeErrorANCL, Value
@@ -27,6 +28,7 @@ class Record:
     observation: bool = False
     assertions: tuple[Evidence, ...] = ()
     identity: SemanticIdentity | None = None
+    field_failures: tuple[Evidence, ...] = ()
 
 
 def match_value(value, expected, types, unknowns, where):
@@ -76,36 +78,43 @@ def preconditions(step, inputs, parameters):
 
 def applicable_assertions(record, source):
     return tuple(item for item in record.assertions if item.applies_to is not None
-                 and item.applies_to.record == source and item.applies_to.value == record.value)
+                 and item.applies_to.matches_record(source, record.value, record.identity))
 
 
 def evaluate_assertions(step, impl, inputs, whole, lineage, mappings, legacy, types):
     value = whole.value
     bindings = {edge.port: edge.source for edge in step.inputs}
-    copies, semantic_matches = set(), set()
+    copies, representation_matches, semantic_matches = set(), set(), set()
     checks, assertions = [], []
+    field_failures = ()
 
     if step.contract.effect == "pure":
         relations, mapping_checks = checked_mappings(impl.id, inputs, whole, mappings, bindings, types)
         checks.extend(mapping_checks)
+        field_failures = tuple(check for check in mapping_checks
+                               if check.kind == "projection" and check.conclusion == "UNVERIFIED"
+                               and check.applies_to is not None)
         if legacy is not None:
             checks.append(legacy_projection_check(impl.id, inputs, whole, legacy, bindings))
     else:
         relations = ()
     whole_relations = {r.port: r for r in relations
                        if r.source.boundary == r.target.boundary == "whole"}
+    blocked_fields = {failure.applies_to.identity for failure in field_failures}
 
     for condition in step.contract.verifies:
         port = condition.args[1]
         source = inputs[port]
-        if value.attrs != source.value.attrs or value.payload != source.value.payload:
+        if value.attrs != source.value.attrs or not scalar_value_equal(value.payload, source.value.payload):
             raise RuntimeErrorANCL(f"{step.contract.name}: verification {condition} failed")
-        if (whole.identity is not None and whole.identity == source.identity) or port in whole_relations:
-            semantic_matches.add(port)
+        if scalar_representation_equal(value.payload, source.value.payload):
+            representation_matches.add(port)
+            if (whole.identity is not None and whole.identity == source.identity) or port in whole_relations:
+                semantic_matches.add(port)
         if condition.operation == "unchanged":
             copies.add(port)
-            checks.append(Evidence("computation", step.id, str(condition), (step.id, bindings[port]), "PASSED",
-                                   scope=value.attrs, limitations=("checked payload and scope equality",)))
+        checks.append(Evidence("computation", step.id, str(condition), (step.id, bindings[port]), "PASSED",
+                               scope=value.attrs, limitations=("business value and scope equality",)))
 
     anchor = next(iter(copies)) if step.contract.effect == "pure" and len(copies) == 1 else None
     support = inputs[anchor].value_provenance if anchor is not None else lineage
@@ -119,7 +128,9 @@ def evaluate_assertions(step, impl, inputs, whole, lineage, mappings, legacy, ty
             dependencies = (step.id, *bindings.values())
         else:
             dependencies = (step.id, bindings[anchor], bindings[port])
-            if anchor not in semantic_matches or port not in semantic_matches:
+            if anchor not in representation_matches or port not in representation_matches:
+                reason = "whole-value representation equality is missing"
+            elif anchor not in semantic_matches or port not in semantic_matches:
                 reason = "whole-value semantic correspondence is missing"
             else:
                 reason = assess_independence(support, reference.value_provenance, direct=reference.observation)
@@ -132,21 +143,25 @@ def evaluate_assertions(step, impl, inputs, whole, lineage, mappings, legacy, ty
             basis_correspondences=tuple(whole_relations[p] for p in (anchor, port) if p in whole_relations)
         ))
 
-    if anchor is not None and whole.identity is not None and whole.identity == inputs[anchor].identity:
+    if anchor in representation_matches and whole.identity is not None and whole.identity == inputs[anchor].identity:
         for item in applicable_assertions(inputs[anchor], bindings[anchor]):
             source = item.applies_to
-            if source.identity is not None and source.identity.whole() == whole.identity:
+            if source.identity is not None and source.identity not in blocked_fields:
                 target = replace(source, record=step.id, value=value)
                 assertions.append(item.transfer(EvidenceTransfer(source, target, impl.id, anchor,
                                                                  "checked copy of the same representation")))
+    claims = {item.claim_key() for item in assertions}
     for relation in relations:
+        if relation.target.identity in blocked_fields:
+            continue
         for item in applicable_assertions(inputs[relation.port], relation.source.record):
             if item.applies_to == relation.source:
                 transferred = item.transfer(relation)
-                if not any(a.subject == transferred.subject and a.rule == transferred.rule
-                           and a.applies_to == transferred.applies_to for a in assertions):
+                key = transferred.claim_key()
+                if key not in claims:
                     assertions.append(transferred)
-    return tuple(assertions), tuple(checks)
+                    claims.add(key)
+    return tuple(assertions), tuple(checks), field_failures
 
 
 def verification_status(assertions):
@@ -217,10 +232,10 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
                                primary=lineage, limitations=("trusted synthetic origin registry",)))
         identity = value_identity(value, representations.get(impl.id))
         whole = EvidenceTarget.identified(step.id, value, identity)
-        assertions, verification_checks = evaluate_assertions(
+        assertions, verification_checks, field_failures = evaluate_assertions(
             step, impl, inputs, whole, lineage, mappings.get(impl.id, ()), projections.get(impl.id), types)
         checks.extend(verification_checks)
-        records[step.id] = Record(value, lineage, own_observation, assertions, identity)
+        records[step.id] = Record(value, lineage, own_observation, assertions, identity, field_failures)
         trace.append({"step": step.id, "contract": f"{cap.name}@{cap.version}",
                       "implementation": impl.id, "sources": sorted(lineage.labels),
                       "inputs": tuple(edge.source for edge in step.inputs),
@@ -233,8 +248,10 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
     evidence.extend(checked_value(plan.goal.name, plan.result, result.value))
     assertions = applicable_assertions(result, plan.result)
     evidence.extend(assertions)
+    evidence.extend(result.field_failures)
     whole = tuple(item for item in assertions if item.applies_to.boundary == "whole")
     fields = tuple(item for item in assertions if item.applies_to.boundary == "field")
     scope = "whole" if whole else "fields" if fields else "none"
-    return Execution(result.value, verification_status(whole or fields), tuple(trace), tuple(evidence),
+    return Execution(result.value, verification_status(whole or (*fields, *result.field_failures)),
+                     tuple(trace), tuple(evidence),
                      result.value_provenance, verification_status(whole), scope)

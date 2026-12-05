@@ -4,7 +4,7 @@
 
 **Research baseline** · V0.1 at `449de36efd1a1633b13af89db3aaae5414030ee0`
 
-**Status** · V0.2 R2 implementation candidate for independent review
+**Status** · V0.2 R3 implementation candidate for independent review
 
 ANCOP studies how typed business goals and capability contracts become
 checked execution plans with traceable evidence. ANCL is the representation
@@ -43,7 +43,7 @@ future work a common vocabulary.
 | I-03 | **Conditional Reuse** requires deterministic implementations, full equivalent bindings and reusable transitive inputs in one authority scope. | Two independent observations collapse. Two different concrete bindings share a node. |
 | I-04 | **Bounded Completeness** preserves legal candidates under semantic pruning and separates exhaustive decisions, discovery under a fixed budget and efficiency measurements. | An admissible witness is pruned, a resource cutoff is reported as `UNSAT`, or a shallow witness is missed in the recorded budget regression. |
 | I-05 | **Authority Non-escalation** requires both goal effect allowance and actual host authority for each call. | A modified plan or replacement executes a forbidden or ungranted effect. |
-| I-06 | **Evidence Non-inflation** preserves asserted identity, business scope and support across capability composition and checked correspondence. | An equal text with a different nominal type or layout inherits a field claim without correspondence, or field lineage upgrades whole-value verification. |
+| I-06 | **Evidence Non-inflation** preserves identity, business scope, observable representation and original support across checked transfers. | Equal numbers at different scales establish whole representation verification, a changed field retains an old claim, or field lineage upgrades a whole value. |
 | I-07 | **Implementation Substitutability** permits a registered full-contract alternative subject to runtime checks. | A different contract can substitute, or contractual compatibility is represented as proved behavior equivalence. |
 
 ## ADR-001 · Bounded regression search and checked execution
@@ -179,6 +179,41 @@ families. Total compile cost includes registry/lowering preparation,
 support preprocessing, probes and ordinary exploration. No finite
 budget is a general guarantee of discovery.
 
+## ADR-004 · Comparison at the evidence boundary
+
+R2 qualified evidence by semantic identity but used ordinary payload and
+dataclass equality during correspondence, matching and inheritance. This
+confused two different relations for finite decimals. `5.00` and `5` agree
+numerically and carry different precision information. Reconciliation could
+use the numeric equality as whole representation evidence. An unchanged
+copy could transfer a previously observed precision field after its payload
+had been normalized.
+
+R3 defines representation through a tagged key. Finite decimals keep their
+sign, coefficient digits and exponent. Text keeps its exact character
+sequence. `Decimal.as_tuple()` expresses the key directly. `compare_total()`
+supports an independent representation check without numeric rounding.
+The tuple gives both equality and a stable identity key without ordering
+logic. Numeric business comparisons remain available for contract checks
+and arithmetic. [Python Decimal](https://docs.python.org/3/library/decimal.html#decimal.Decimal.compare_total) · [General Decimal Arithmetic](https://speleotrove.com/decimal/damisc.html)
+
+Representation matching is necessary alongside semantic identity or a
+checked correspondence. A transfer matches the asserted source endpoint
+and checks the observed representation at the target. The default rule
+withholds a claim when its observables change. An explicit field mapping
+can preserve a field across different containers where the extracted
+representation, meaning and scope are checked. A failed field check
+blocks inheritance for that target identity at that output. Other
+assertions retain independent conclusions. A value-only proof mode or a
+general comparison DSL would require a separately specified assertion
+scope and stays outside R3.
+
+The direct Python reference uses numeric agreement for the financial
+business check and exact representation for the evidence verdict. The
+normal 300.00 report preserves its scoped surplus evidence. API targets
+have explicit representation-aware equality. JSON provides scalar kinds
+and Decimal strings that round-trip the finite abstract representation.
+
 ## Reproducible experiment record
 
 **Environment** · Windows and Python 3.14.3. Costs below are deterministic
@@ -204,7 +239,7 @@ ground shapes. The symbolic oracle enumerates proof trees in the generated
 finite fixture space and checks equalities via graph components, including
 shared identities of dynamic facts and required parameter availability.
 
-| Probe and scope | V0.1 | V0.2 R2 |
+| Probe and scope | V0.1 | V0.2 planning baseline, retained in R3 |
 | --- | --- | --- |
 | 12 deterministic pure layers, each above the base consuming its predecessor twice | 4,095 emitted steps | 12 steps, 58 visits, 11 memo hits |
 | 13 layers of the same form | Cut off at 8,000 dependency visits | 13 steps, 63 visits, 12 memo hits |
@@ -300,6 +335,29 @@ regression cases. R1's positive cross-type fixture setups now declare the
 correspondences they had previously assumed. Ten R2 methods add negative
 and positive coverage.
 
+### R3 evidence experiment record
+
+The paired probe used the R2 runtime and evidence modules at
+`8ca345a73029892f016995d59f1e5827e2807a8b` and the R3 evaluator with the
+same synthetic quotes and adapters. The regression fixtures are in
+`tests/test_r3.py`.
+
+| Probe | R2 | R3 |
+| --- | --- | --- |
+| Quote 5.00 and independent 5 | Whole VERIFIED | Business equal passes, whole UNVERIFIED |
+| Quote 5.00 and independent 5.00 | Whole VERIFIED | Whole VERIFIED with the 5.00 representation |
+| Copy of a quote whose verified scale is 2 | Scale remains verified at 5.00 | Scale remains verified at 5.00 |
+| Normalizing replacement returns 5 | Verified scale 2 still applied | Numeric unchanged passes and no old scale claim applies |
+| A field reader throws or returns a different representation while another field succeeds | Old copied claim can remain applicable | Failure blocks only its target field and the second field retains its own checked assertion |
+
+Run `py -3 -B -m unittest discover -s tests -p test_r3.py -v` or the
+full discovery command above. The finite matrix covers sign, exponent,
+trailing digits, exact text, mapping across versions, scoped multi-hop
+transfer, implementation replacement, stale applications and JSON
+round-trips. All 60 preexisting tests remain and 10 R3 methods extend them.
+The planner is identical to the R2 baseline. Its existing compile cost
+and fixed-budget discovery limits remain research topics.
+
 ### Limits and future research
 
 The default planning budgets and supported semantics are defined in the
@@ -327,4 +385,6 @@ distribution terms and licensing remain separate decisions.
 2,048 次重建判定和 297 次新增判定只支持所记录的有限范围。
 R2 用带版本的表示与字段身份约束证据迁移，用保留事实身份的联合约束检查约束
 搜索。两种机制分别保持原始证据与实际执行依赖。历史 24 项深度截断没有重新判定。
-普遍的固定预算找解、通用表示映射、实现行为等价和真实来源独立性仍待研究。
+R3 区分数值关系、精确表示、语义身份和断言迁移。报价的精度、指数和符号进入
+证据比较，字段失败只封锁对应目标。普遍的固定预算找解、通用表示映射、实现行为
+等价和真实来源独立性仍待研究。

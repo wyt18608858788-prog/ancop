@@ -1,12 +1,38 @@
 """Assertion-scoped results and conservative synthetic source provenance."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from decimal import Decimal
 from typing import Callable, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .semantics import Value
+
+
+def scalar_representation(value):
+    """Return the exact finite scalar representation independent of Decimal context."""
+    if isinstance(value, Decimal) and Decimal.is_finite(value):
+        return "decimal", Decimal.as_tuple(value)
+    if isinstance(value, str):
+        return "text", str.__str__(value)
+    return None
+
+
+def scalar_value_equal(left, right):
+    """Business equality uses numeric Decimal equality and exact text equality."""
+    first, second = scalar_representation(left), scalar_representation(right)
+    if first is None or second is None or first[0] != second[0]:
+        return False
+    return Decimal.__eq__(left, right) is True if first[0] == "decimal" else first == second
+
+
+def scalar_representation_equal(left, right):
+    first = scalar_representation(left)
+    return first is not None and first == scalar_representation(right)
+
+
+def value_representation(value):
+    return value.type_name, value.attrs, scalar_representation(value.payload)
 
 
 @dataclass(frozen=True)
@@ -58,7 +84,7 @@ class EvidenceMapping:
     read_target: Callable[[Value], Decimal | str] | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class EvidenceTarget:
     record: str
     value: Value
@@ -66,6 +92,45 @@ class EvidenceTarget:
     field: str | None = None
     identity: SemanticIdentity | None = None
     field_value: Decimal | str | None = None
+    payload_kind: str = dataclass_field(init=False)
+    field_value_kind: str | None = dataclass_field(init=False)
+
+    def __post_init__(self):
+        payload = scalar_representation(self.value.payload)
+        measured = scalar_representation(self.field_value)
+        if payload is None or (self.field_value is not None and measured is None):
+            raise ValueError("evidence target requires finite decimal or text values")
+        if self.identity is not None and (self.identity.type_name != self.value.type_name
+                                          or self.identity.field != self.field):
+            raise ValueError("evidence target identity must match its value type and field")
+        if self.boundary == "whole":
+            if self.field is not None or self.field_value is not None:
+                raise ValueError("whole evidence target cannot contain a field reading")
+        elif self.boundary != "field" or not self.field or self.identity is None:
+            raise ValueError("field evidence target requires a stable field identity")
+        object.__setattr__(self, "payload_kind", payload[0])
+        object.__setattr__(self, "field_value_kind", measured[0] if measured is not None else None)
+
+    def _key(self):
+        return (self.record, value_representation(self.value), self.boundary, self.field,
+                self.identity, scalar_representation(self.field_value))
+
+    def __eq__(self, other):
+        if not isinstance(other, EvidenceTarget):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
+    def matches_record(self, record, value, identity):
+        known = self.identity.whole() if self.identity is not None else None
+        return (self.record == record and value_representation(self.value) == value_representation(value)
+                and known == identity)
+
+    @property
+    def observed_value(self):
+        return self.field_value if self.boundary == "field" else self.value.payload
 
     @classmethod
     def identified(cls, record, value, identity, field_value=None):
@@ -108,8 +173,19 @@ class Evidence:
     basis_correspondences: tuple[EvidenceTransfer, ...] = ()
     transfers: tuple[EvidenceTransfer, ...] = ()
 
+    def claim_key(self):
+        asserted = value_representation(self.asserted_value) if self.asserted_value is not None else None
+        return (self.kind, self.subject, self.rule, self.dependencies, self.conclusion, self.scope,
+                asserted, self.asserted_identity, self.primary, self.reference, self.limitations, self.applies_to)
+
     def transfer(self, relation):
-        return replace(self, applies_to=relation.target, projected_to=relation.target.record,
+        source, target = relation.source, relation.target
+        if (self.applies_to != source or source.identity is None or target.identity is None
+                or source.value.attrs != target.value.attrs
+                or (source.boundary == "field" and target.boundary != "field")
+                or not scalar_representation_equal(source.observed_value, target.observed_value)):
+            raise ValueError("evidence transfer requires the exact source assertion and preserved target representation")
+        return replace(self, applies_to=target, projected_to=target.record,
                        transfers=(*self.transfers, relation))
 
 

@@ -53,10 +53,13 @@ must be positive. User programs and catalog declarations use the same parser.
   wrong port is a declaration error. `nonnegative(port)` applies to decimal
   inputs at execution. Read parameters and pending equality parameters must
   be bound by constants or available from that step's inputs before the call.
-- `verify unchanged(out, input)` and `verify equal(out, evidence)` compare
-  attribute tuples and payloads. The output and referenced input must have
-  equal declared dimensions, attribute patterns and payload kinds. Nominal
-  output types can differ. A failing assertion rejects the execution.
+- `verify unchanged(out, input)` and `verify equal(out, evidence)` check
+  ordered scope attributes and business payload equality. Finite decimals
+  compare by numeric value. Text compares exactly. The output and referenced
+  input must have equal declared dimensions, attribute patterns and payload
+  kinds. Nominal output types can differ. A failing contract comparison
+  rejects the execution. Evidence has the additional representation and
+  identity conditions below.
 - `implement` binds a name-version pair to an implementation ID. The host's
   registered implementation must carry the same contract content. An absent
   implementation makes a binding unavailable. The effect ceiling is `pure`
@@ -158,6 +161,20 @@ proof of observational equivalence. Plans use a fixed execution graph.
 Execution keeps execution dependency, complete provenance, semantic
 identity, scoped assertions and evidence transfer separate.
 
+| Relation | Predicate in this fragment |
+| --- | --- |
+| Business value equality | Finite decimals compare numerically. Text compares by exact character sequence. Distinct scalar kinds are unequal. |
+| Representation equality | Finite decimals have equal sign, coefficient digits and exponent, using `Decimal.as_tuple()`. Text has the same character sequence. |
+| Semantic correspondence | The paired representation has the same known semantic identity or a checked mapping for the actual adapter and port, with matching business scope. |
+| Evidence transferability | The assertion still matches its exact source endpoint and the checked link preserves the claim's scoped observed representation. |
+
+Trailing zeros, exponent and signed zero participate in Decimal evidence.
+Text uses its exact character sequence without implicit Unicode or
+whitespace normalization. `as_tuple()` supplies a hashable finite
+representation key. `compare_total()` distinguishes the same finite cases
+and is used as a test cross-check. Decimal arithmetic and business
+predicates retain their mathematical semantics. [Python Decimal](https://docs.python.org/3/library/decimal.html#decimal.Decimal.as_tuple) · [General Decimal Arithmetic](https://speleotrove.com/decimal/damodel.html)
+
 - **Execution Dependency** records the actual incoming edges and adapter
   invocation. Authority and execution order come from the checked plan.
 - **Value Provenance** combines the roots and completeness of every input
@@ -176,36 +193,43 @@ identity, scoped assertions and evidence transfer separate.
   and its conclusion. The current application identifies the actual
   target value, representation, field boundary and extracted field value.
 - **Evidence Transfer** requires a checked link between applications.
-  On a pure step, `unchanged` verifies payload and attribute equality.
-  With the same known semantic representation, it can preserve the input
-  assertion's boundary and field reading. Across nominal types or
-  representation versions, the host must register a correspondence for
-  the selected implementation and input port. The runtime checks both
-  endpoint identities, equal dimension order and actual scope, and exact
-  scalar equality of the declared whole or extracted field endpoints.
-  A field reader returns finite decimal or text. A field application can
-  move only to a declared field, so it cannot become a whole-value claim.
-  Each transfer preserves the original assertion and records the checked
-  endpoints and adapter. The legacy boolean projection registers no
-  semantic field identity and reports an unverified check.
+  On a pure step, automatic `unchanged` inheritance requires the same
+  known semantic identity and identical complete payload representation.
+  A numeric-only match discharges the contract's value relation. A mapped
+  whole or field transfer checks both endpoint identities, dimension
+  order, actual scope and exact representation of the compared payloads
+  or extracted scalars. Thus different container layouts can carry a
+  verified field when its own representation is preserved. A field
+  application can move only to a declared field. Field readers return
+  finite decimal or text. Exact endpoint matching, evidence deduplication
+  and the transfer itself use the same representation keys. Each transfer
+  retains the original assertion and records the checked endpoints and
+  adapter. The legacy boolean projection is an unverified diagnostic.
 
 An independent reconciliation requires successful equality and a distinct
 primary value anchor established by the sole checked `unchanged` input on a
 pure step. It compares that anchor's complete value provenance with a direct
-reference observation. Both comparisons require the same known whole
-semantic identity or an explicit checked whole-value correspondence.
-Both sides need complete, nonempty and disjoint registered root sets. The
-resulting assertion is about the compared value. Its logical support
-does not replace the output's complete dependency provenance. Host readers
-and legacy validators that raise ordinary execution exceptions produce
-an unverified check at the callback boundary. A failed or unavailable
-correspondence creates no target assertion.
+reference observation. Both comparisons require matching payload
+representations and the same known whole semantic identity or an explicit
+checked whole-value correspondence. A numeric agreement with a different
+representation yields `UNVERIFIED` reconciliation. Both sides need complete,
+nonempty and disjoint registered root sets. Logical support for the assertion
+does not replace complete dependency provenance. Host reader failures
+produce an unverified check at the callback boundary. A failed field check
+against the current target identity blocks copied and mapped claims for
+that field at that output. Other field assertions and whole assertions keep
+their own conclusions.
 
-`whole_verification` summarizes only whole-value reconciliation assertions.
-Field reconciliation results are in the assertion records. The compatible
-`verification` summary carries an explicit `verification_scope` of
-`whole`, `fields` or `none`. When whole assertions exist, they determine
-that summary. A field-only `VERIFIED` states the status of those fields.
+`whole_verification` summarizes whole-value reconciliation assertions.
+Individual field assertions and current failed field checks remain in the
+evidence output. The compatible `verification` summary carries scope
+`whole`, `fields` or `none`. Whole assertions determine the whole summary.
+The field-only summary includes current failed field checks, and `none`
+means no reconciliation assertion applies. A field failure can have its
+attempted target identity without a validated field reading. In JSON the
+endpoint provides `payload_kind` and `field_value_kind`. Decimal strings
+round-trip sign, coefficient and exponent without conversion through a
+binary float.
 
 ## 中文说明
 
@@ -217,5 +241,6 @@ that summary. A field-only `VERIFIED` states the status of those fields.
 - 求解配方可缓存。执行复用还要求宿主认可确定性、绑定完整、权限环境一致、
   传递依赖可复用。独立读取各执行一次。
 - 完整值保留全部输入谱系。证据身份包括名义类型、带版本的表示及字段标识。
-  精确复制只有在语义身份一致时才可沿用断言。跨类型或版本需要宿主注册的对应关系，
-  并核对实际字段值和业务范围。字段断言保留原始依据与迁移链，全文状态单列。
+  精确复制须同时保持语义身份与完整载荷表示。Decimal 的符号、系数位和指数共同
+  决定证据表示，数值相等只满足业务合同关系。显式映射校验相应字段的精确表示及
+  业务范围。字段检查失败会阻止同一目标字段沿用证据，其他断言继续单独记录。

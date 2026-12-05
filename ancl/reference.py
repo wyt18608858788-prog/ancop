@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Callable
 
 from .core import Value
-from .evidence import Lineage, assess_independence
+from .evidence import Lineage, assess_independence, scalar_representation_equal, scalar_value_equal
 from .demo import (ACCOUNT, ARCHIVE, BUDGET, BUDGET_FEED, DEPOT, FINANCE_GRANTS,
                    LEDGER, SOURCE_ORIGINS, WAREHOUSE, format_report, primary_expense,
                    read_decimal, report_preserves_surplus, secondary_expense,
@@ -53,7 +53,9 @@ def quarterly_report(scope=ACCOUNT, *, grants=FINANCE_GRANTS, provider=PRIMARY,
     reference = read_decimal(ARCHIVE, "Reference", scope)
     if closed_amount is not None:  # test injection on the synthetic archive feed
         reference = replace(reference, payload=closed_amount)
-    if checked_amount(surplus, "Surplus", scope) != checked_amount(reference, "Reference", scope):
+    surplus_amount = checked_amount(surplus, "Surplus", scope)
+    reference_amount = checked_amount(reference, "Reference", scope)
+    if not scalar_value_equal(surplus_amount, reference_amount):
         raise ReferenceError("independent verification failed")
     lineage = Lineage.combine(Lineage.observation(label, SOURCE_ORIGINS)
                               for label in ("alpha-ledger", provider.source))
@@ -61,7 +63,9 @@ def quarterly_report(scope=ACCOUNT, *, grants=FINANCE_GRANTS, provider=PRIMARY,
     checked = replace(surplus, type_name="CheckedSurplus")
     report = format_report(checked)
     reason = assess_independence(lineage, reference_lineage, direct=True)
-    evidence = "VERIFIED" if reason is None and report_preserves_surplus(checked, report) else "UNVERIFIED"
+    verified = (reason is None and scalar_representation_equal(surplus_amount, reference_amount)
+                and report_preserves_surplus(checked, report))
+    evidence = "VERIFIED" if verified else "UNVERIFIED"
     return report, evidence
 
 

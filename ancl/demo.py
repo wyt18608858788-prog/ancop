@@ -6,7 +6,7 @@ from decimal import Context, Decimal, Inexact, localcontext
 from importlib.resources import files
 
 from .core import Host, Implementation, Value
-from .evidence import EvidenceMapping, SemanticIdentity
+from .evidence import EvidenceMapping, SemanticIdentity, scalar_representation_equal
 from .syntax import parse
 
 
@@ -66,7 +66,7 @@ def format_report(checked):
 
 
 def read_report_surplus(report):
-    fields = report.payload.split()
+    fields = report.payload.split(" ")
     if len(fields) != 5 or tuple(fields[:4]) != report.attrs:
         raise ValueError("report scope and layout mismatch")
     amount = re.fullmatch(r"surplus=(-?[0-9]+\.[0-9]{2})", fields[4])
@@ -77,7 +77,8 @@ def read_report_surplus(report):
 
 def report_preserves_surplus(checked, report):
     try:
-        return report.attrs == checked.attrs and read_report_surplus(report) == checked.payload
+        return report.attrs == checked.attrs and scalar_representation_equal(
+            read_report_surplus(report), checked.payload)
     except ValueError:
         return False
 
