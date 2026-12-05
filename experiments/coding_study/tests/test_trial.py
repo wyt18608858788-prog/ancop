@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from experiments.coding_study import assessment, controller, study
 from experiments.coding_study.checkpoints import seal
-from experiments.coding_study.sandbox import Sandbox
+from experiments.coding_study.sandbox import IsolationError, Sandbox
 
 
 PROFILE = {
@@ -256,6 +256,8 @@ def calibration(catalog, depot, part):
     def test_timeout_reaps_detached_candidate_descendant(self):
         workspace = self.root / "worker"
         workspace.mkdir()
+        with self.assertRaises(IsolationError):
+            Sandbox(self.root, "/usr/bin/false").run(workspace, ["/usr/bin/true"], 1)
         code = """
 from pathlib import Path
 import os

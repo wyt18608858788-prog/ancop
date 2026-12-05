@@ -31,6 +31,11 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends bubblewrap
           fi
+          # Ubuntu Noble ships an opt-in AppArmor profile for this executable.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" = 1 ]; then
+            sudo apt-get install -y --no-install-recommends apparmor-profiles apparmor-utils
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
       - name: Coding study and trial controller
         env:
           ANCOP_REQUIRE_ISOLATION: "1"

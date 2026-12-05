@@ -103,7 +103,9 @@ Use a full authoring clone, Python 3.11+, Git and Bubblewrap 0.9 on Linux
 (x86-64 Ubuntu or WSL2 in this rehearsal). Keep the trial and input files in
 an operator-owned directory outside the checkout. Set `ANCOP_BWRAP` if the
 approved Bubblewrap binary is outside `PATH`. The CI job installs the
-distribution package when needed.
+distribution package when needed. On Ubuntu 24.04 runners with restricted
+user namespaces it loads Ubuntu's Bubblewrap-specific AppArmor profile,
+keeping the host-wide restriction enabled.
 
 The controller registers all requested task × A/B/C × repeat assignments
 before any execution. It freezes the profile, fixture, task text, contracts,

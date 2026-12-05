@@ -1,9 +1,10 @@
 """Linux namespace boundary for participant tools and candidate execution."""
 
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
+from secrets import token_hex
+import selectors
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,34 @@ class IsolationError(RuntimeError):
     """The sandbox could not be established."""
 
 
+BOOTSTRAP = (
+    "import os,sys; "
+    "os.write(2, sys.argv[1].encode() + b'\\n'); "
+    "os.execvp(sys.argv[2], sys.argv[2:])"
+)
+
+
+def observe(process, deadline):
+    """Read the startup acknowledgement from a pipe the child cannot rewind."""
+    stderr = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stderr, selectors.EVENT_READ)
+        while True:
+            remaining = (deadline - monotonic_ns()) / 1e9
+            if remaining <= 0 or not selector.select(remaining):
+                return "timeout", bytes(stderr)
+            block = os.read(process.stderr.fileno(), 65536)
+            if not block:
+                break
+            stderr.extend(block[:max(0, 65536 - len(stderr))])
+    remaining = max(0, (deadline - monotonic_ns()) / 1e9)
+    try:
+        process.wait(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        return "timeout", bytes(stderr)
+    return "exited", bytes(stderr)
+
+
 class Sandbox:
     def __init__(self, scratch, executable=None):
         binary = executable or os.environ.get("ANCOP_BWRAP") or shutil.which("bwrap")
@@ -43,9 +72,7 @@ class Sandbox:
         if timeout <= 0:
             return ToolResult("timeout", -1, b"", b"", 0)
         with (tempfile.TemporaryFile(dir=self.scratch) as stdin,
-              tempfile.TemporaryFile(dir=self.scratch) as stdout,
-              tempfile.TemporaryFile(dir=self.scratch) as stderr,
-              tempfile.TemporaryFile(dir=self.scratch) as info):
+              tempfile.TemporaryFile(dir=self.scratch) as stdout):
             stdin.write(payload)
             stdin.seek(0)
             command = [
@@ -54,7 +81,7 @@ class Sandbox:
                 str(self.binary), "--unshare-user", "--unshare-pid", "--unshare-ipc",
                 "--unshare-net", "--unshare-uts", "--unshare-cgroup", "--disable-userns",
                 "--die-with-parent", "--new-session", "--uid", "65534", "--gid", "65534",
-                "--cap-drop", "ALL", "--clearenv", "--info-fd", str(info.fileno()),
+                "--cap-drop", "ALL", "--clearenv",
                 "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
                 "--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/bin", "/bin",
                 "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
@@ -70,17 +97,16 @@ class Sandbox:
                 command.extend(("--ro-bind", str(source), f"/work/{name}"))
             if entry is not None:
                 command.extend(("--ro-bind", str(Path(entry).resolve(strict=True)), "/runner.py"))
+            marker = token_hex(16)
             started = monotonic_ns()
             process = subprocess.Popen(
-                [*command, "--", *argv], stdin=stdin, stdout=stdout, stderr=stderr,
-                pass_fds=(info.fileno(),), close_fds=True, start_new_session=True,
+                [*command, "--", "/usr/bin/python3", "-I", "-B", "-c", BOOTSTRAP, marker, *argv],
+                stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
+                close_fds=True, start_new_session=True,
                 env={"PATH": "/usr/bin", "LC_ALL": "C.UTF-8"}, cwd="/",
             )
-            status = "exited"
             try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                status = "timeout"
+                status, stderr = observe(process, started + int(timeout * 1e9))
             finally:
                 if process.poll() is None:
                     try:
@@ -88,16 +114,10 @@ class Sandbox:
                     except ProcessLookupError:
                         pass
                     process.wait()
-            for output in (stdout, stderr, info):
-                output.seek(0)
-            stdout_bytes = stdout.read()
-            stderr_bytes = stderr.read()
-            if status == "exited":
-                try:
-                    receipt = json.load(info)
-                    if type(receipt.get("child-pid")) is not int:
-                        raise ValueError("missing namespace child")
-                except (AttributeError, ValueError):
-                    raise IsolationError(stderr_bytes.decode(errors="replace")) from None
-            return ToolResult(status, process.returncode, stdout_bytes, stderr_bytes,
+                process.stderr.close()
+            acknowledgement, separator, diagnostics = stderr.partition(b"\n")
+            if not separator or acknowledgement != marker.encode():
+                raise IsolationError(stderr.decode(errors="replace") or "sandbox never started")
+            stdout.seek(0)
+            return ToolResult(status, process.returncode, stdout.read(), diagnostics,
                               monotonic_ns() - started)
