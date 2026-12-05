@@ -7,7 +7,7 @@ from dataclasses import asdict, is_dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .core import CompileError, RuntimeErrorANCL, Value, compile_goal, run
+from .core import CompileError, PlanningError, RuntimeErrorANCL, Value, run, solve_goal
 from .demo import DEMO_GRANTS, demo
 from .syntax import SyntaxErrorANCL, parse
 
@@ -18,7 +18,8 @@ def encode(value):
     if isinstance(value, frozenset):
         return sorted(value)
     if isinstance(value, Decimal):
-        return str(value)
+        # A Decimal string round-trips the sign, coefficient and exponent.
+        return Decimal.__str__(value)
     raise TypeError(f"cannot serialize {type(value).__name__}")
 
 
@@ -74,14 +75,24 @@ def main(argv=None):
         program = parse(args.source.read_text(encoding="utf-8-sig"))
         host = demo(fault=getattr(args, "fault", None))
         grants = DEMO_GRANTS - set(args.deny)
-        plan = compile_goal(program, host, grants, args.goal)
+        planning = solve_goal(program, host, grants, args.goal)
+        if planning.plan is None:
+            raise PlanningError(planning)
+        plan = planning.plan
         if args.command == "check":
-            result = {"status": "CHECKED", "goal": plan.goal.name, "steps": len(plan.steps),
-                      "runtime_checks": sum(len(step.pending) for step in plan.steps)}
+            result = {"status": "CHECKED", "planning_status": planning.status, "goal": plan.goal.name,
+                      "steps": len(plan.steps), "runtime_checks": len(plan.checks), "visits": planning.visits,
+                      "memo_hits": planning.memo_hits, "support_requests": planning.support_requests,
+                      "support_preparations": planning.support_preparations,
+                      "support_probes": planning.support_probes, "joint_requests": planning.joint_requests,
+                      "joint_probes": planning.joint_probes, "joint_fallbacks": planning.joint_fallbacks}
         elif args.command == "compile":
             result = plan
         else:
             result = run(plan, host, grants, facts=load_facts(args.facts), replacements=replacements(args.replace))
+    except PlanningError as error:
+        print(f"{args.source}: planning: {error}", file=sys.stderr)
+        return 4 if error.result.status == "UNKNOWN" else 2
     except (OSError, ValueError, InvalidOperation) as error:
         if isinstance(error, SyntaxErrorANCL):
             stage = "syntax"

@@ -1,10 +1,12 @@
 """Trusted demo host. All adapters use fictional, process-local data."""
 
+import re
 from dataclasses import replace
 from decimal import Context, Decimal, Inexact, localcontext
 from importlib.resources import files
 
 from .core import Host, Implementation, Value
+from .evidence import EvidenceMapping, SemanticIdentity, scalar_representation_equal
 from .syntax import parse
 
 
@@ -21,6 +23,14 @@ VENDOR_B = {ACCOUNT: 95000}  # integer minor units from a second adapter
 ARCHIVE = {("Reference", ACCOUNT): "300.00"}
 BUDGET_FEED = {("BudgetSpend", BUDGET): "700.00"}
 WAREHOUSE = {("OnHand", DEPOT): "40", ("Reserved", DEPOT): "8"}
+# In this fictional fixture both vendors serve the same primary ledger.
+SOURCE_ORIGINS = {
+    "alpha-ledger": frozenset({"fixture-primary-ledger"}),
+    "beta-ledger": frozenset({"fixture-primary-ledger"}),
+    "closed-period-book": frozenset({"fixture-independent-close"}),
+    "budget-book": frozenset({"fixture-budget"}),
+    "warehouse": frozenset({"fixture-warehouse"}),
+}
 
 
 def catalog(name):
@@ -55,8 +65,30 @@ def format_report(checked):
                  f"{org} {period} {basis} {currency} surplus={checked.payload:.2f}")
 
 
+def read_report_surplus(report):
+    fields = report.payload.split(" ")
+    if len(fields) != 5 or tuple(fields[:4]) != report.attrs:
+        raise ValueError("report scope and layout mismatch")
+    amount = re.fullmatch(r"surplus=(-?[0-9]+\.[0-9]{2})", fields[4])
+    if amount is None:
+        raise ValueError("report surplus field is missing or malformed")
+    return Decimal(amount[1])
+
+
+def report_preserves_surplus(checked, report):
+    try:
+        return report.attrs == checked.attrs and scalar_representation_equal(
+            read_report_surplus(report), checked.payload)
+    except ValueError:
+        return False
+
+
+def service_capacity(staff, rooms):
+    return Value("ServiceCapacity", staff.attrs, min(staff.payload, rooms.payload))
+
+
 def demo(*, fault=None):
-    catalogs = {name: catalog(name) for name in ("finance", "assets")}
+    catalogs = {name: catalog(name) for name in ("finance", "assets", "service")}
     contracts = {cap.key: cap for p in catalogs.values() for cap in p.capabilities}
 
     def expense(_, params):
@@ -82,13 +114,26 @@ def demo(*, fault=None):
         "finance.format": (None, lambda ins, _: format_report(ins["checked"])),
         "bin.onhand": ("warehouse", lambda _, p: read_decimal(WAREHOUSE, "OnHand", (p["D"], p["I"]))),
         "bin.reserved": ("warehouse", lambda _, p: read_decimal(WAREHOUSE, "Reserved", (p["D"], p["I"]))),
+        "service.capacity": (None, lambda ins, _: service_capacity(ins["staff"], ins["rooms"])),
         "inventory.subtract": (None, lambda ins, _: subtract(ins["onhand"], ins["reserved"], "Available")),
     }
     implementations = {}
     for program in catalogs.values():
         for binding in program.bindings:
             source, adapter = adapters[binding.implementation]
-            impl = Implementation(binding.implementation, contracts[binding.capability, binding.version],
-                                  adapter, source)
+            contract = contracts[binding.capability, binding.version]
+            impl = Implementation(binding.implementation, contract, adapter, source,
+                                  deterministic=contract.effect == "pure")
             implementations[impl.id] = impl
-    return Host(catalogs, implementations)
+    checked = SemanticIdentity.decimal("CheckedSurplus")
+    report = SemanticIdentity("Report", "finance.quarterly-report")
+    return Host(catalogs, implementations, SOURCE_ORIGINS,
+                representations={"finance.format": report},
+                evidence_mappings={
+                    "finance.reconcile": (
+                        EvidenceMapping("surplus", SemanticIdentity.decimal("Surplus"), checked),
+                        EvidenceMapping("reference", SemanticIdentity.decimal("Reference"), checked),
+                    ),
+                    "finance.format": (EvidenceMapping("checked", checked, replace(report, field="surplus"),
+                                                       read_target=read_report_surplus),),
+                })

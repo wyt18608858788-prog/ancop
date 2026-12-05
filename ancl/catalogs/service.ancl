@@ -1,0 +1,16 @@
+# Fictional service capacity with two independently supplied constraints.
+type StaffSlots<Site,Shift>: decimal;
+type RoomSlots<Site,Shift>: decimal;
+type ServiceCapacity<Site,Shift>: decimal;
+
+capability ComputeCapacity<S,T>@1 {
+    input {
+        staff: StaffSlots<$S,$T>;
+        rooms: RoomSlots<$S,$T>;
+    }
+    output result: ServiceCapacity<$S,$T>;
+    effect: pure;
+    require nonnegative(staff);
+    require nonnegative(rooms);
+}
+implement ComputeCapacity@1 = service.capacity;

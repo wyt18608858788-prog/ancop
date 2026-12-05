@@ -1,8 +1,10 @@
-# ANCL V0.1 最小语言规范
+# ANCL V0.2 Language Specification
 
-ANCL 描述能力契约和带类型的目标。宿主提供可信目录、实现和权限。每个能力有零个或多个具名输入和一个具名输出。执行值由名义类型、具体属性元组和负载组成。
+ANCL describes typed goals and capability contracts. The host supplies catalogs,
+implementation bindings and authority. A value has a nominal type, an ordered
+attribute tuple and a finite decimal or text payload.
 
-## 语法
+## Grammar
 
 ```ebnf
 source      = { declaration } ;
@@ -28,26 +30,217 @@ dotted      = id { "." id } ;
 ids         = id { "," id } ;
 ```
 
-`id` 区分大小写，使用 ASCII 字母或下划线起始，后接字母、数字或下划线。空白和从 `#` 到行尾的注释被忽略。版本为 1 至 9 位数字表示的正整数。词法及语法错误附行列号。目录和用户文件使用同一解析器。
+Identifiers are case-sensitive ASCII letters, digits and underscores, with an
+initial letter or underscore. Whitespace and comments from `#` to end of line
+are ignored. Version tokens contain at most nine digits. Capability versions
+must be positive. User programs and catalog declarations use the same parser.
 
-## 静态语义
+## Static semantics
 
-- `use` 只选择已知宿主目录。类型名与能力名加版本分别唯一，端口和参数不得重名。维度按声明顺序解释，类型相容要求名义类型相同且各位置的属性可统一。V0.1 没有属性枚举、子类型、单位换算或自动会计口径映射。
-- `$X` 是局部能力参数，每次选择能力时都重新引入变量。相同参数出现多次即要求相等。普通标识符是原子常量。仅 `given` 可用 `?`。每个位置各有独立未知量，随后可能通过统一变成已知值或关联到同一未知量。目标输出必须完全具体。
-- `require $X == Constant` 或两参数相等参与统一。常量冲突淘汰候选。`require nonnegative(port)` 适用于 Decimal 输入，作为执行前条件。读取能力参数和未决前置条件，必须可从静态绑定或当前步骤输入获得。
-- `implement` 将一个版本化契约绑定到宿主已注册实现。宿主中的契约必须结构相等，缺席实现视为不可用。目录表达候选和绑定 ID，执行路径由当前目标与依赖求解产生。多个实现按 ID 排序，多个契约按名称、版本升序尝试。
-- 目标 `allow` 缩小可用效果集合，真实授权由宿主作为另一参数给出。所有非纯效果均须声明权限。执行白名单限定为 `pure` 和 `read`，即使目标允许且持有权限，写入、事务和外部效果仍拒绝。
+- `use` selects a known host catalog. Type names and capability name-version
+  pairs are unique in the selected declarations. Port names, dimensions and
+  capability parameters are unique in their respective scopes. A program cannot
+  redefine a trusted host type with a different declaration.
+- Types unify by nominal name, arity and pairwise attribute equality. Ordinary
+  identifiers are atoms. `$X` is a capability-local parameter, fresh for each
+  candidate occurrence. Only a declared `given` may use `?`. Each position
+  gets its own unknown, and all uses of that named fact refer to the same value.
+  A goal must specify concrete attributes.
+- `require $X == Constant` and parameter equality constrain unification. A
+  well-formed contradiction such as `require Accrual == Cash` makes that
+  candidate unsatisfiable. It remains a legal contract declaration and cannot
+  invalidate unrelated goals. A malformed predicate, undeclared parameter or
+  wrong port is a declaration error. `nonnegative(port)` applies to decimal
+  inputs at execution. Read parameters and pending equality parameters must
+  be bound by constants or available from that step's inputs before the call.
+- `verify unchanged(out, input)` and `verify equal(out, evidence)` check
+  ordered scope attributes and business payload equality. Finite decimals
+  compare by numeric value. Text compares exactly. The output and referenced
+  input must have equal declared dimensions, attribute patterns and payload
+  kinds. Nominal output types can differ. A failing contract comparison
+  rejects the execution. Evidence has the additional representation and
+  identity conditions below.
+- `implement` binds a name-version pair to an implementation ID. The host's
+  registered implementation must carry the same contract content. An absent
+  implementation makes a binding unavailable. The effect ceiling is `pure`
+  and `read`. Every non-pure effect requires a permission. A candidate also
+  needs the goal to allow its effect and the host to grant any named permission.
+  `resolve: registry` and `compose: auto` are the two fixed clause values.
+- A source label is permitted only for `read`. A read may have unknown lineage.
+  The trusted host separately registers synthetic root identities and
+  determinism attestations. A `pure` effect declaration alone grants no reuse.
 
-## 编译、执行与结果证据
+## Planning outcomes and bounds
 
-解析生成 AST，语义分析建立注册表并将目标降低为 Goal IR。求解器优先匹配同名类型的声明事实，再按确定顺序搜索生产者，统一输出和目标，递归求输入并在后续输入冲突时回溯。每次搜索最多 8,000 次依赖访问、24 层依赖、每能力最多 16 个输入。具体类型的递归路径会检测重复请求。结果是首个可执行计划。受限搜索可能漏掉可行计划，无成本最优保证。
+A given has height zero. A capability adds one to its maximum input height,
+with zero-input capabilities at height one. Planning tries increasing heights.
+A nominal reachability relaxation supplies a lower bound. Before enumerating
+a product of input choices, forward checking tests the remaining attributed
+ports against compatible fact and producer signatures. The planner repeats
+this check when a preceding input extends the current bindings. It keeps
+distinct positions and repeated parameter equalities when normalizing a
+port's terms. It treats each prospective source independently, leaves
+unresolved values symbolic and ignores correlations with its dependencies
+beyond their nominal minimum height. This relaxation can reject a branch
+when no signature is compatible. A compatible signature supplies only a
+possible source and a height lower bound.
 
-Plan IR 记录目标、类型表、拓扑顺序、每步契约与版本、所选实现及候选替换、具名输入边、参数绑定、运行时检查和最终结果节点。`check` 执行静态编译检查，`compile` 输出 JSON 供检查，`run` 在进程内编译后执行该 Plan IR。V0.1 未开放外部 JSON 计划导入。
+The planner also checks joint support for the remaining attributed ports.
+Its finite variables are port choices from these relaxed source domains.
+A named dynamic given retains the same attribute variables wherever it
+appears. Repeated compatible uses are legal. Each potential derived
+occurrence uses fresh output variables and imposes no extra equality on
+other occurrences. Domains are initially filtered under the current
+unification environment. The local test tries smaller domains first and
+checks combinations under a shared trial environment. If no joint
+assignment exists and no compatible source was deferred by height, it
+can discard the branch. Missing information about a derived source's
+inputs is left relaxed. Trial bindings are discarded after lookahead.
 
-运行时预检授权和实现契约，再按依赖顺序执行。输入、输出与目标类型都检查名义类型、属性及负载。`?n` 槽由首个运行时值绑定，之后同槽值必须一致。有限十进制数使用 Decimal，报告是文本。输入 `given` 是宿主提供的事实，其自报元数据不足以证明数据真实性或独立来源。
+The planner continues to unify actual choices and backtrack in declared
+input order. It preserves the identities of named facts and the occurrence
+of each independent read. Compatible concrete facts precede facts with
+unresolved positions. Discovery within a fixed budget can still depend on
+the order and complexity of genuinely compatible candidates.
 
-- `verify unchanged(out, input)` 要求输出保留指定输入的属性和负载。`verify equal(out, evidence)` 要求属性与负载等值。两个操作都要求端口在编译时具有相同声明维度、属性模式和负载类型。失败即中止并返回错误。
-- 有匹配的独立勾稽才产生 `VERIFIED`。参考须来自可信宿主标记的直接读取，且其来源集合与另一条有已知来源的输入链不重叠。没有勾稽或独立性不足时为 `UNVERIFIED`。状态沿依赖传递，表示有证据的勾稽结果及其继承关系。报告格式本身不因继承该状态而经过独立内容验证。
-- 预先列出的等价实现可按步骤显式替换，运行时再次比较包括效果、权限、前置和验证条件的完整契约，并记录实际调用。V0.1 的执行图固定，无自动故障重试。
+| Outcome | Meaning |
+| --- | --- |
+| `SAT` | The independent checker accepted a plan for the static and conditional constraints. Runtime predicates and unknown facts still have obligations. |
+| `UNSAT` | A sound impossibility result, or complete enumeration with no eligible plan and no unexplored cutoff. This applies to the current program, bindings, effects and grants. |
+| `UNKNOWN` | A size, height, recursion or work limit left the search unable to decide. |
 
-宿主和 Python 实现属于可信计算基。效果和来源是受信声明。V0.1 未实现适配器沙箱、副作用推断或来源认证。生产授权、证据独立性和来源真实性需要独立设计。
+The default bounds are 128 visible types, 128 givens, 512 visible capability
+contracts, 16 input ports per contract, 24 units of capability dependency
+height, 8,000 search visits and 4,096 emitted steps. The visit counter
+retains charges for match entries, relevant fact or candidate inspections
+and yielded memoized recipes. It also charges signature preparation, unary
+compatibility probes and joint probes. `check` exposes `support_preparations`,
+`support_probes`, `support_requests`, `joint_requests`, `joint_probes` and
+`joint_fallbacks`. Cached unary requests use no extra probe. The bounds are
+scoped to one solve. Each joint check has a local cap of 128 probes. Reaching
+it resumes ordinary search without a refutation. Reaching the global search
+budget or leaving possible support beyond the height limit yields `UNKNOWN`
+unless a checked plan has already been found. A cycle without a reachable
+nominal base can be rejected by the relaxation. Other recursive dependencies
+are explored to the stated height and may remain undecided. Ground monomorphic
+dependency cones can replay recipes within one search height. Generic and
+dynamic cones use constraint backtracking. No runtime numeric predicate is
+treated as statically proved.
+
+## Canonical IR and execution
+
+Goal IR `ancl.goal.v0.2` carries the chosen goal, concrete output type, effect
+allow-list and declared givens. Plan IR `ancl.plan.v0.2` carries the lowered
+program context, type declarations, grant scope, specialized fact bindings,
+topological steps, result reference, static checks and runtime obligations.
+Each step names its input dependencies and specialized types, parameter
+bindings, output type, full contract and SHA-256 content digest, primary
+implementation and permitted alternatives. Contract version and content digest
+identify a declaration and do not attest to implementation behavior.
+
+The plan checker can be called with the source program and goal supplied
+separately. It reconstructs declarations and validates result scope,
+topological dependencies, contract content, bindings, mandatory checks and
+authority independently of search. Used givens and the final goal each have
+explicit obligations, including zero-step plans. The runtime rechecks the plan
+against current host registrations and actual grants before any callback. It
+validates input and output values, evaluates preconditions and assertions, and
+checks the final result. JSON output is for inspection. Execution accepts an
+in-process Plan IR.
+
+Execution shares only full bindings to host-attested deterministic pure
+implementations, including their allowed alternatives, within one plan's
+authority scope. Every transitive dependency must also be reusable. Source
+identity is the named fact or prior step, together with port and specialized
+type. Reads and pure implementations without a determinism attestation retain distinct occurrences.
+Equivalent contracts allow preflight-checked substitution. They furnish no
+proof of observational equivalence. Plans use a fixed execution graph.
+
+## Evidence
+
+Execution keeps execution dependency, complete provenance, semantic
+identity, scoped assertions and evidence transfer separate.
+
+| Relation | Predicate in this fragment |
+| --- | --- |
+| Business value equality | Finite decimals compare numerically. Text compares by exact character sequence. Distinct scalar kinds are unequal. |
+| Representation equality | Finite decimals have equal sign, coefficient digits and exponent, using `Decimal.as_tuple()`. Text has the same character sequence. |
+| Semantic correspondence | The paired representation has the same known semantic identity or a checked mapping for the actual adapter and port, with matching business scope. |
+| Evidence transferability | The assertion still matches its exact source endpoint and the checked link preserves the claim's scoped observed representation. |
+
+Trailing zeros, exponent and signed zero participate in Decimal evidence.
+Text uses its exact character sequence without implicit Unicode or
+whitespace normalization. `as_tuple()` supplies a hashable finite
+representation key. `compare_total()` distinguishes the same finite cases
+and is used as a test cross-check. Decimal arithmetic and business
+predicates retain their mathematical semantics. [Python Decimal](https://docs.python.org/3/library/decimal.html#decimal.Decimal.as_tuple) · [General Decimal Arithmetic](https://speleotrove.com/decimal/damodel.html)
+
+- **Execution Dependency** records the actual incoming edges and adapter
+  invocation. Authority and execution order come from the checked plan.
+- **Value Provenance** combines the roots and completeness of every input
+  conservatively, plus the registered roots of a direct observation. A
+  caller-provided fact or unregistered observation carries unknown lineage.
+  A projection, a local assertion or a copy cannot discard those
+  dependencies or make an incomplete whole value complete.
+- **Semantic Identity** consists of a nominal type and a versioned
+  representation with an optional stable field identifier. The trusted
+  host declares the output representation of the selected implementation.
+  An unregistered text value has no established representation identity.
+  A decimal without an override has the canonical decimal representation
+  of its nominal type.
+- **Scoped Assertion** names the original subject and rule, its exact
+  typed value and semantic identity, its supporting dependencies and roots,
+  and its conclusion. The current application identifies the actual
+  target value, representation, field boundary and extracted field value.
+- **Evidence Transfer** requires a checked link between applications.
+  On a pure step, automatic `unchanged` inheritance requires the same
+  known semantic identity and identical complete payload representation.
+  A numeric-only match discharges the contract's value relation. A mapped
+  whole or field transfer checks both endpoint identities, dimension
+  order, actual scope and exact representation of the compared payloads
+  or extracted scalars. Thus different container layouts can carry a
+  verified field when its own representation is preserved. A field
+  application can move only to a declared field. Field readers return
+  finite decimal or text. Exact endpoint matching, evidence deduplication
+  and the transfer itself use the same representation keys. Each transfer
+  retains the original assertion and records the checked endpoints and
+  adapter. The legacy boolean projection is an unverified diagnostic.
+
+An independent reconciliation requires successful equality and a distinct
+primary value anchor established by the sole checked `unchanged` input on a
+pure step. It compares that anchor's complete value provenance with a direct
+reference observation. Both comparisons require matching payload
+representations and the same known whole semantic identity or an explicit
+checked whole-value correspondence. A numeric agreement with a different
+representation yields `UNVERIFIED` reconciliation. Both sides need complete,
+nonempty and disjoint registered root sets. Logical support for the assertion
+does not replace complete dependency provenance. Host reader failures
+produce an unverified check at the callback boundary. A failed field check
+against the current target identity blocks copied and mapped claims for
+that field at that output. Other field assertions and whole assertions keep
+their own conclusions.
+
+`whole_verification` summarizes whole-value reconciliation assertions.
+Individual field assertions and current failed field checks remain in the
+evidence output. The compatible `verification` summary carries scope
+`whole`, `fields` or `none`. Whole assertions determine the whole summary.
+The field-only summary includes current failed field checks, and `none`
+means no reconciliation assertion applies. A field failure can have its
+attempted target identity without a validated field reading. In JSON the
+endpoint provides `payload_kind` and `field_value_kind`. Decimal strings
+round-trip sign, coefficient and exponent without conversion through a
+binary float.
+
+## 中文说明
+
+- 类型统一使用名义类型与属性原子。未知事实共享同名事实的运行时绑定。
+  合法恒假条件只淘汰所属候选。语法错误和非法目录声明仍报错。
+- 规划按依赖高度搜索。剩余端口在共享试探绑定中检查联合支持。同名事实保持同一
+  组变量，相容时允许多次引用。独立读取和其他推导候选使用彼此独立的抽象变量。
+  局部检查用尽配额时回到原搜索，总预算或深度截断为 `UNKNOWN`。
+- 求解配方可缓存。执行复用还要求宿主认可确定性、绑定完整、权限环境一致、
+  传递依赖可复用。独立读取各执行一次。
+- 完整值保留全部输入谱系。证据身份包括名义类型、带版本的表示及字段标识。
+  精确复制须同时保持语义身份与完整载荷表示。Decimal 的符号、系数位和指数共同
+  决定证据表示，数值相等只满足业务合同关系。显式映射校验相应字段的精确表示及
+  业务范围。字段检查失败会阻止同一目标字段沿用证据，其他断言继续单独记录。
