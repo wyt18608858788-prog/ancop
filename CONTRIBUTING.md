@@ -25,9 +25,9 @@ proposing its inclusion. Use synthetic data. Keep personal data, credentials,
 customer or hospital records, and restricted source or documents out of issues,
 discussion posts, patches, and logs.
 
-A lightweight Developer Certificate of Origin sign-off is a candidate policy
-for public contributions. Its adoption and the project license are pending
-approval. There is currently no required DCO or CLA workflow. [Developer Certificate of Origin 1.1](https://developercertificate.org/)
+ANCOP uses the Apache License, Version 2.0. Submit contributions you have the
+right to make under those terms. Use the standard GitHub issue, discussion, and
+pull request workflow. [Project license](LICENSE)
 
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -35,4 +35,5 @@ Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 欢迎提交可证伪的研究假设、可复现反例、语言语义与规划算法研究、公平对照实验，
 以及代码和文档改进。请提供基线、运行条件和最小合成夹具，确认提交内容的授权，
-保护个人和客户资料。DCO 为拟议机制，当前没有强制签署流程。
+保护个人和客户资料，并确认有权按项目的 Apache 2.0 许可条款提交贡献。通过 GitHub
+Issues、Discussions 和 Pull Requests 参与协作。

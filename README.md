@@ -1,14 +1,18 @@
 # ANCOP · AI-Native Capability-Oriented Programming
 
-ANCOP is an open research project initiated by ShengTai AI. It asks whether
+ANCOP is an open research project initiated and maintained by ShengTai AI. It
+explores AI-native capability-oriented programming, semantic contracts, dynamic
+compilation, and verifiable execution. It asks whether
 programs that declare a goal, the meaning of their data, and constraints on
 permitted capabilities can produce execution plans that are easier to inspect,
 check independently, and adapt when implementations change. The research also
 asks where explicit orchestration remains simpler.
 
 ANCL, the AI-Native Capability Language, is the experimental language for these
-goals, capability contracts, constraints, and execution relationships. V0.2.0 is
-a Python research prototype evaluated on bounded, synthetic cases.
+goals, capability contracts, constraints, and execution relationships. V0.2.1 is
+the first public research release and carries forward the technical implementation
+from the v0.2.0 research baseline. The Python prototype has been evaluated on
+bounded, synthetic cases.
 
 The prototype parses and resolves ANCL declarations, plans within explicit
 search bounds, and emits versioned Plan IR with typed bindings and check
@@ -158,15 +162,24 @@ Read the [language specification](LANGUAGE.md) for declaration semantics,
 planning outcomes, IR, authority, and evidence. See [how to contribute](CONTRIBUTING.md)
 to propose a hypothesis, report a reproducible counterexample, or improve a
 comparison. Use [CITATION.cff](CITATION.cff) to cite the research prototype.
-The terms and timing of a public source release are pending approval.
+
+## License
+
+Copyright © 2026 晟太人工智能科技（云南）有限公司 (ShengTai AI).
+
+The ANCOP project materials authorized for release in this repository are
+licensed under the Apache License, Version 2.0 (SPDX `Apache-2.0`). [Full license text](LICENSE)
 
 ## 中文说明
 
-ANCOP 是晟太人工智能科技（ShengTai AI）发起的开放研究项目，研究能否从带业务
+ANCOP 是晟太人工智能科技（云南）有限公司（ShengTai AI）发起和维护的开放研究
+项目，研究能否从带业务
 语义的目标、能力契约与约束出发，动态生成可检查、可替换的执行计划。ANCL 是表达
 这些目标、契约、约束与执行关系的实验性语言。
 
-V0.2.0 用同一套规划、独立计划检查和运行核心处理虚构的财务、库存与服务容量场景。
+v0.2.1 是首次公开研究版本，沿用 v0.2.0 的科研实现。同一套规划、独立计划检查和
+运行核心处理虚构的财务、库存与服务容量场景。
 财务示例中的 `300.00` 验证只适用于报表的 `surplus` 字段及其已登记来源条件。
 有限实验的复现方法、适用范围与未验证命题见 [架构与实验记录](ARCHITECTURE.md)。
-欢迎提出可检验的研究假设、可复现反例和公平对照实验。公开发布和许可证待正式批准。
+欢迎提出可检验的研究假设、可复现反例和公平对照实验。本仓库获授权公开的 ANCOP
+项目材料采用 [Apache License 2.0](LICENSE)。
