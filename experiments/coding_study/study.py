@@ -1,0 +1,173 @@
+"""Prepare an isolated participant workspace and score a frozen submission."""
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+from time import perf_counter_ns
+from uuid import uuid4
+from zipfile import ZipFile
+
+from .tasks import COMMON, TASKS
+
+
+ROOT = Path(__file__).resolve().parent
+REPOSITORY = ROOT.parents[1]
+ENGINE = "1c64f3ab09cb8483583300eaa6703b638bc291b9"
+
+
+def digest(payload):
+    return hashlib.sha256(payload).hexdigest()
+
+
+def canonical(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def fingerprint(path):
+    files = {}
+    for item in sorted(path.rglob("*")):
+        relative = item.relative_to(path)
+        if {".git", "__pycache__", ".venv"}.intersection(relative.parts):
+            continue
+        attributes = getattr(item.lstat(), "st_file_attributes", 0)
+        if item.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("workspace contains a symbolic link or reparse point")
+        if item.is_file():
+            files[relative.as_posix()] = digest(item.read_bytes())
+    return digest(canonical(files))
+
+
+def validate_profile(profile):
+    if not isinstance(profile, dict):
+        raise ValueError("a JSON profile object is required")
+    if not isinstance(profile.get("model"), str) or not profile["model"].strip():
+        raise ValueError("profile requires a model identifier")
+    for field in ("reasoning", "sampling"):
+        if not isinstance(profile.get(field), dict):
+            raise ValueError(f"profile requires a {field} configuration")
+    budget = profile.get("budget")
+    if not isinstance(budget, dict):
+        raise ValueError("profile requires a budget object")
+    for field in ("wall_seconds", "tokens", "tool_calls"):
+        if type(budget.get(field)) is not int or budget[field] < 1:
+            raise ValueError(f"budget.{field} must be a positive integer")
+    if type(profile.get("grader_timeout_seconds")) is not int or profile["grader_timeout_seconds"] < 1:
+        raise ValueError("grader_timeout_seconds must be a positive integer")
+
+
+def prepare(arm, task, destination, profile):
+    """Create one fresh run bundle. Give only workspace/ to the participant."""
+    started = perf_counter_ns()
+    if arm not in ("A", "B", "C") or task not in TASKS:
+        raise ValueError("unknown arm or task")
+    validate_profile(profile)
+    destination = Path(destination).resolve()
+    if destination.is_relative_to(REPOSITORY):
+        raise ValueError("the trial directory must be outside the authoring repository")
+    destination.mkdir()
+    workspace = destination / "workspace"
+    shutil.copytree(ROOT / "fixture", workspace, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # Publish the same license to all participants and the fixed runtime to C.
+    license_text = subprocess.check_output(["git", "show", f"{ENGINE}:LICENSE"], cwd=REPOSITORY)
+    (workspace / "LICENSE").write_bytes(license_text)
+    common_digest = fingerprint(workspace)
+    task_bytes = (TASKS[task] + COMMON).encode("utf-8")
+    (workspace / "TASK.md").write_bytes(task_bytes)
+    contract_digest = None
+    if arm in ("B", "C"):
+        contracts = (ROOT / "CAPABILITIES.ancl").read_bytes()
+        (workspace / "CAPABILITIES.ancl").write_bytes(contracts)
+        contract_digest = digest(contracts)
+    if arm == "C":
+        shutil.copyfile(ROOT / "ancl_support.py", workspace / "ancl_support.py")
+        bundle = subprocess.check_output(
+            ["git", "archive", "--format=zip", ENGINE, "ancl"], cwd=REPOSITORY,
+        )
+        with ZipFile(io.BytesIO(bundle)) as archive:
+            archive.extractall(workspace)
+
+    manifest = {
+        "schema": 1,
+        "run_id": uuid4().hex,
+        "task": task,
+        "arm": arm,
+        "fixture_sha256": common_digest,
+        "task_sha256": digest(task_bytes),
+        "contract_sha256": contract_digest,
+        "engine_commit": ENGINE if arm == "C" else None,
+        "start_sha256": fingerprint(workspace),
+        "profile": profile,
+        "profile_sha256": digest(canonical(profile)),
+        "setup_wall_ns": perf_counter_ns() - started,
+    }
+    (destination / "run.json").write_bytes(canonical(manifest) + b"\n")
+    return manifest
+
+
+def _valid_result(result):
+    if not isinstance(result, dict):
+        return False
+    for key in ("feature", "regression"):
+        block = result.get(key)
+        if not isinstance(block, dict) or type(block.get("passed")) is not bool:
+            return False
+        if not isinstance(block.get("failures"), list) or not all(
+            isinstance(case, str) for case in block["failures"]
+        ):
+            return False
+        if block["passed"] == bool(block["failures"]):
+            return False
+    return True
+
+
+def grade(run_root, judge, phase):
+    """Read an evaluator-owned test script outside the trial bundle."""
+    if phase not in ("first", "final"):
+        raise ValueError("unknown checkpoint phase")
+    run_root = Path(run_root).resolve()
+    judge = Path(judge).resolve(strict=True)
+    if judge.is_relative_to(run_root):
+        raise ValueError("the grader must be outside the trial bundle")
+    manifest = json.loads((run_root / "run.json").read_text(encoding="utf-8"))
+    workspace = run_root / "workspace"
+    before = fingerprint(workspace)
+    report = {
+        "schema": 1,
+        "run_id": manifest["run_id"],
+        "arm": manifest["arm"],
+        "task": manifest["task"],
+        "phase": phase,
+        "submission_sha256": before,
+        "grader_sha256": digest(judge.read_bytes()),
+        "feature": None,
+        "regression": None,
+        "verdict": "grader_error",
+    }
+    started = perf_counter_ns()
+    try:
+        process = subprocess.run(
+            [sys.executable, "-I", "-B", str(judge), str(workspace), manifest["task"]],
+            cwd=judge.parent, capture_output=True, text=True, encoding="utf-8",
+            timeout=manifest["profile"]["grader_timeout_seconds"],
+        )
+        if process.returncode != 0:
+            raise ValueError(f"grader exit status {process.returncode}")
+        result = json.loads(process.stdout)
+        if not _valid_result(result):
+            raise ValueError("grader returned an invalid score")
+        if fingerprint(workspace) != before:
+            raise ValueError("submission changed while grading")
+        report.update(feature=result["feature"], regression=result["regression"])
+        report["verdict"] = ("correct" if all(result[key]["passed"]
+                             for key in ("feature", "regression")) else "incorrect")
+    except subprocess.TimeoutExpired:
+        report["error"] = "grader timeout"
+    except (OSError, ValueError) as exc:
+        report["error"] = str(exc)
+    report["grader_wall_ns"] = perf_counter_ns() - started
+    return report

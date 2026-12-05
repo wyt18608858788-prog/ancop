@@ -1,0 +1,60 @@
+# Shared B/C capability contracts for the synthetic depot.
+# Amounts are Decimal. The Python boundary carries integer quantity rules.
+type OnHand<Depot,Part>: decimal;
+type Reserved<Depot,Part>: decimal;
+type Available<Depot,Part>: decimal;
+type Request<Depot,Part>: decimal;
+type ShipUnits<Depot,Part>: decimal;
+type UnitPrice<Depot,Part>: decimal;
+type ShipmentCost<Depot,Part>: decimal;
+
+capability ReadOnHand<D,P>@1 {
+    input {}
+    output result: OnHand<$D,$P>;
+    effect: read;
+    permission: depot.stock.read;
+}
+implement ReadOnHand@1 = stock.on_hand;
+
+capability ReadReservations<D,P>@1 {
+    input {}
+    output result: Reserved<$D,$P>;
+    effect: read;
+    permission: depot.stock.read;
+}
+implement ReadReservations@1 = stock.reserved;
+
+capability AvailableStock<D,P>@1 {
+    input { onhand: OnHand<$D,$P>; reserved: Reserved<$D,$P>; }
+    output result: Available<$D,$P>;
+    effect: pure;
+    require nonnegative(onhand);
+    require nonnegative(reserved);
+}
+implement AvailableStock@1 = stock.available;
+
+capability FillRequest<D,P>@1 {
+    input { available: Available<$D,$P>; requested: Request<$D,$P>; }
+    output result: ShipUnits<$D,$P>;
+    effect: pure;
+    require nonnegative(available);
+    require nonnegative(requested);
+}
+implement FillRequest@1 = stock.fill;
+
+capability ReadUnitPrice<D,P>@1 {
+    input {}
+    output result: UnitPrice<$D,$P>;
+    effect: read;
+    permission: depot.price.read;
+}
+implement ReadUnitPrice@1 = pricing.unit_price;
+
+capability ShipmentPrice<D,P>@1 {
+    input { price: UnitPrice<$D,$P>; units: ShipUnits<$D,$P>; }
+    output result: ShipmentCost<$D,$P>;
+    effect: pure;
+    require nonnegative(price);
+    require nonnegative(units);
+}
+implement ShipmentPrice@1 = pricing.line_total;
