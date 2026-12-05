@@ -41,12 +41,13 @@ is the deliverable in all arms.
 | --- | --- |
 | **A** | Complete fixture repository, task and business docs, ordinary search, editing and testing |
 | **B** | A's resources plus `CAPABILITIES.ancl`. The participant writes Python composition code. |
-| **C** | B's exact contract bytes plus the pinned ANCL package and the thin `ancl_support.py` adapter. Python remains available for any task. |
+| **C** | B's exact contract bytes plus the pinned ANCL package, `ancl_support.py`, and the workspace guide `ANCOP.md` with `ancop_example.py`. Python remains available for any task. |
 
 The contracts contain structured signatures, scope parameters, permissions,
 and bindings to the same Python functions. They contain no task-specific
-goal, selected plan, patch, or assessor case. Provide the adapter interface
-below only to C. Use the same tools and measurement policy elsewhere.
+goal, selected plan, patch, or assessor case. C's example uses a hypothetical
+physical count with in-memory facts. All arms receive the same `DELIVERY.md`,
+fixture, task text, tools, and measurement policy.
 
 The B–A contrast estimates the benefit of packaging the available behavior as
 structured capability information. It also captures cheaper discovery of that
@@ -54,9 +55,11 @@ information. All arms can retrieve repository context from the fixture. Record
 which source files and business facts the participant found and when, to
 interpret that mechanism. Separating the formatting effect from improved
 retrieval or context quality would need a matched unstructured-context
-ablation. The C–B contrast estimates the additional effect of access to the
-planner, checker and runtime as a bundle. Actual use is recorded and remains
-optional. Report cost and effect by task family as well as across all tasks.
+ablation. The C–B contrast estimates the combined effect of the ANCOP tools
+and their required onboarding support. Count guide and example setup and
+consumption as part of C's costs. Record actual use, which remains optional
+in the comparison. A guided usability run requiring ANCOP is outside that
+comparison.
 
 ## Goal and gap review
 
@@ -109,7 +112,7 @@ keeping the host-wide restriction enabled.
 
 The controller registers all requested task × A/B/C × repeat assignments
 before any execution. It freezes the profile, fixture, exact task variant
-text, contracts, adapter and engine pin. For each selected task, the
+text, contracts, adapter, onboarding files and engine pin. For each selected task, the
 evaluator supplies `<task>.json` in an evaluator-owned criteria directory
 outside the checkout. The manifest records the task and criterion SHA-256
 digests and evaluation protocol `depot-sealed-v2`. Every arm, repeat and
@@ -169,7 +172,10 @@ process tree is terminated before the controller considers a checkpoint.
 
 ## Seal and evaluate
 
-A first declaration publishes `first.json` exactly once. A final delivery
+A live Codex declaration is the exact final assistant message
+`DELIVERY: SUBMITTED` in a completed turn within the deadline. Shell output,
+progress messages, and file contents carry no delivery authority. A first
+declaration publishes `first.json` exactly once. A final delivery
 publishes `final.json`. At a resource cutoff, modified work can be captured
 with `declared: false` and a separate budget-exhausted outcome. A clean stop
 without final delivery or an abnormal abort preserves the missing checkpoint.

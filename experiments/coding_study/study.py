@@ -18,6 +18,7 @@ from .tasks import COMMON, TASKS
 ROOT = Path(__file__).resolve().parent
 REPOSITORY = ROOT.parents[1]
 ENGINE = "1c64f3ab09cb8483583300eaa6703b638bc291b9"
+ANCOP_ONBOARDING = ("ANCOP.md", "ancop_example.py")
 
 
 def digest(payload):
@@ -123,7 +124,8 @@ def prepare(arm, task, destination, profile):
         (workspace / "CAPABILITIES.ancl").write_bytes(contracts)
         contract_digest = digest(contracts)
     if arm == "C":
-        shutil.copyfile(ROOT / "ancl_support.py", workspace / "ancl_support.py")
+        for name in ("ancl_support.py", *ANCOP_ONBOARDING):
+            shutil.copyfile(ROOT / name, workspace / name)
         bundle = subprocess.check_output(
             ["git", "archive", "--format=zip", ENGINE, "ancl"], cwd=REPOSITORY,
         )

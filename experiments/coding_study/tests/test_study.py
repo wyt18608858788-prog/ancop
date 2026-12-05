@@ -39,11 +39,22 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(len({m["profile_sha256"] for m in manifests}), 1)
             self.assertIsNone(manifests[0]["contract_sha256"])
             self.assertEqual(manifests[1]["contract_sha256"], manifests[2]["contract_sha256"])
+            workspaces = {arm: root / "workspace" for arm, (root, _) in starts.items()}
+            self.assertEqual((workspaces["B"] / "CAPABILITIES.ancl").read_bytes(),
+                             (workspaces["C"] / "CAPABILITIES.ancl").read_bytes())
             for arm, (root, manifest) in starts.items():
                 workspace = root / "workspace"
                 self.assertEqual((workspace / "CAPABILITIES.ancl").exists(), arm != "A")
                 self.assertEqual((workspace / "ancl").exists(), arm == "C")
                 self.assertEqual((workspace / "ancl_support.py").exists(), arm == "C")
+                self.assertEqual((workspace / "ANCOP.md").exists(), arm == "C")
+                self.assertEqual((workspace / "ancop_example.py").exists(), arm == "C")
+                self.assertTrue((workspace / "DELIVERY.md").is_file())
+                fixture = study.ROOT / "fixture"
+                for shared in fixture.rglob("*"):
+                    relative = shared.relative_to(fixture)
+                    if shared.is_file() and "__pycache__" not in relative.parts:
+                        self.assertEqual((workspace / relative).read_bytes(), shared.read_bytes())
                 self.assertEqual(hashlib.sha256((workspace / "TASK.md").read_bytes()).hexdigest(),
                                  manifest["task_sha256"])
                 self.assertFalse((workspace / ".git").exists())
@@ -75,6 +86,29 @@ class StudyTests(unittest.TestCase):
         self.assertEqual(report["verdict"], "grader_error")
         self.assertIsNone(report["feature"])
         self.assertGreaterEqual(report["grader_wall_ns"], 0)
+
+    def test_workspace_example_runs_and_catalog_source_is_diagnosed(self):
+        run, _ = self.prepare("C", "dispatch-cost")
+        workspace = run / "workspace"
+        self.assertTrue((workspace / "ancop_example.py").is_file())
+        example = subprocess.run([sys.executable, "-E", "-B", "ancop_example.py"],
+                                 cwd=workspace, capture_output=True, text=True)
+        self.assertEqual(example.returncode, 0, example.stderr)
+        self.assertEqual(example.stdout.splitlines(), ["SAT", "11"])
+        wrong_source = """
+from pathlib import Path
+from ancl.semantics import CompileError
+from ancl_support import probe
+try:
+    probe({}, Path('CAPABILITIES.ancl').read_text(encoding='utf-8'))
+except CompileError as error:
+    assert 'one goal' in str(error) and 'use depot;' in str(error), error
+else:
+    raise AssertionError('accepted a capability catalog as goal source')
+"""
+        diagnostic = subprocess.run([sys.executable, "-E", "-B", "-c", wrong_source],
+                                    cwd=workspace, capture_output=True, text=True)
+        self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
 
     def test_pinned_engine_reuses_shared_functions_and_keeps_unknown(self):
         run, _ = self.prepare("C", "dispatch-cost")

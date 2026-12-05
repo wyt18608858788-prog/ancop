@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .checkpoints import files_in, publish, seal
 from .sandbox import IsolationError, Sandbox
-from .study import (ENGINE, REPOSITORY, ROOT, TASKS, canonical, digest, fingerprint,
+from .study import (ANCOP_ONBOARDING, ENGINE, REPOSITORY, ROOT, TASKS, canonical, digest, fingerprint,
                     prepare, task_text, validate_cases, validate_profile)
 
 
@@ -42,6 +42,9 @@ def authored_inputs():
         "tasks_sha256": digest((ROOT / "tasks.py").read_bytes()),
         "contracts_sha256": digest((ROOT / "CAPABILITIES.ancl").read_bytes()),
         "adapter_sha256": digest((ROOT / "ancl_support.py").read_bytes()),
+        "ancop_onboarding_sha256": {
+            name: digest((ROOT / name).read_bytes()) for name in ANCOP_ONBOARDING
+        },
         "engine_commit": ENGINE,
     }
 
@@ -182,7 +185,7 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
     session = f"{trial['trial_id']}:{assignment}"
     workspace = directory / "workspace"
     locked = {"A": (), "B": ("CAPABILITIES.ancl",),
-              "C": ("CAPABILITIES.ancl", "ancl", "ancl_support.py")}[item["arm"]]
+              "C": ("CAPABILITIES.ancl", "ancl", "ancl_support.py", *ANCOP_ONBOARDING)}[item["arm"]]
     with (directory / "events.jsonl").open("x", encoding="utf-8") as events:
         def event(kind, **fields):
             events.write(json.dumps({"event": kind, "wall_ns": elapsed(), **fields}) + "\n")

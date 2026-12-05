@@ -6,7 +6,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 from ancl.core import PlanningResult, SearchLimits, run, solve_goal
-from ancl.semantics import Host, Implementation, Value
+from ancl.semantics import CompileError, Host, Implementation, Value
 from ancl.syntax import parse
 from depot import pricing, stock
 
@@ -68,6 +68,9 @@ class Probe:
 def probe(catalog, source, *, grants=GRANTS, limits=SearchLimits()):
     """Run a bounded plan probe and keep catalogue observations separate."""
     started = perf_counter_ns()
+    program = parse(source)
+    if len(program.goals) != 1:
+        raise CompileError("provide one goal in source and select the registered catalog with 'use depot;'")
     contracts = parse(Path(__file__).with_name("CAPABILITIES.ancl").read_text(encoding="utf-8"))
     by_key = {cap.key: cap for cap in contracts.capabilities}
     implementations = {}
@@ -79,7 +82,6 @@ def probe(catalog, source, *, grants=GRANTS, limits=SearchLimits()):
             )
     host = Host({"depot": contracts}, implementations,
                 {"fixture.snapshot": frozenset({"synthetic.depot.snapshot"})})
-    program = parse(source)
     grants = frozenset(grants)
     decision = solve_goal(program, host, grants, limits=limits)
     if decision.status == "UNKNOWN":
