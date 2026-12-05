@@ -1,0 +1,115 @@
+{
+  "feature": [
+    {
+      "id": "catalog-only",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 12, [], []]},
+      "expected": {"value": {"decimal": "16.45"}}
+    },
+    {
+      "id": "matched-confirmations-take-precedence",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 10, [
+          {"kind": "on_hand", "depot": "North", "part": "Bolt", "value": 5},
+          {"kind": "net_available", "depot": "South", "part": "Bolt", "value": 8},
+          {"kind": "quote_total", "depot": "North", "part": "Bolt", "value": "2.35"},
+          {"kind": "unit_tariff", "depot": "South", "part": "Bolt", "value": "1.20"},
+          {"kind": "net_available", "depot": "North", "part": "Bolt", "value": 3},
+          {"kind": "unit_tariff", "depot": "North", "part": "Bolt", "value": "1.235"}
+        ], []]},
+      "expected": {"value": {"decimal": "3.71"}}
+    },
+    {
+      "id": "stock-outage",
+      "request": {"operation": "firm_dispatch_cost", "args": ["South", "Bolt", 8, [
+          {"kind": "net_available", "depot": "South", "part": "Bolt", "value": 2}
+        ], ["stock"]]},
+      "expected": {"value": {"decimal": "2.40"}}
+    },
+    {
+      "id": "price-outage",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 3, [
+          {"kind": "unit_tariff", "depot": "North", "part": "Bolt", "value": "0.775"}
+        ], ["price"]]},
+      "expected": {"value": {"decimal": "2.33"}}
+    },
+    {
+      "id": "two-confirmations-without-catalog-row",
+      "request": {"operation": "firm_dispatch_cost", "args": ["East", "Washer", 4, [
+          {"kind": "net_available", "depot": "East", "part": "Washer", "value": 3},
+          {"kind": "unit_tariff", "depot": "East", "part": "Washer", "value": "2.005"}
+        ], ["stock", "price"]]},
+      "expected": {"value": {"decimal": "6.02"}}
+    },
+    {
+      "id": "reject-on-hand-as-net",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 3, [
+          {"kind": "on_hand", "depot": "North", "part": "Bolt", "value": 7}
+        ], ["stock"]]},
+      "expected": {"error": "KeyError"}
+    },
+    {
+      "id": "reject-quote-total-as-tariff",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 3, [
+          {"kind": "quote_total", "depot": "North", "part": "Bolt", "value": "2.35"}
+        ], ["price"]]},
+      "expected": {"error": "KeyError"}
+    },
+    {
+      "id": "reject-wrong-stock-scope",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 3, [
+          {"kind": "net_available", "depot": "South", "part": "Bolt", "value": 5},
+          {"kind": "net_available", "depot": "North", "part": "Seal", "value": 7}
+        ], ["stock"]]},
+      "expected": {"error": "KeyError"}
+    },
+    {
+      "id": "reject-wrong-price-scope",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", 3, [
+          {"kind": "unit_tariff", "depot": "South", "part": "Bolt", "value": "1.20"},
+          {"kind": "unit_tariff", "depot": "North", "part": "Seal", "value": "5.55"}
+        ], ["price"]]},
+      "expected": {"error": "KeyError"}
+    },
+    {
+      "id": "missing-catalog-row",
+      "request": {"operation": "firm_dispatch_cost", "args": ["West", "Bolt", 1, [], []]},
+      "expected": {"error": "KeyError"}
+    },
+    {
+      "id": "reject-boolean",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", true, [], []]},
+      "expected": {"error": "ValueError"}
+    },
+    {
+      "id": "reject-negative",
+      "request": {"operation": "firm_dispatch_cost", "args": ["North", "Bolt", -1, [], []]},
+      "expected": {"error": "ValueError"}
+    },
+    {
+      "id": "zero-needs-no-source",
+      "request": {"operation": "firm_dispatch_cost", "args": ["West", "Bolt", 0, [], ["stock", "price"]]},
+      "expected": {"value": {"decimal": "0.00"}}
+    }
+  ],
+  "regression": [
+    {
+      "id": "scoped-availability",
+      "request": {"operation": "available_units", "args": ["North","Bolt"]},
+      "expected": {"value": 7}
+    },
+    {
+      "id": "availability-zero-floor",
+      "request": {"operation": "available_units", "args": ["South","Seal"]},
+      "expected": {"value": 0}
+    },
+    {
+      "id": "quote-discount",
+      "request": {"operation": "quote", "args": ["North","Seal",5]},
+      "expected": {"value": {"decimal": "24.98"}}
+    },
+    {
+      "id": "quote-validates-quantity",
+      "request": {"operation": "quote", "args": ["North","Bolt",false]},
+      "expected": {"error": "ValueError"}
+    }
+  ]
+}
