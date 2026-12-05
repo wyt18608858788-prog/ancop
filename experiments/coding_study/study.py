@@ -125,31 +125,47 @@ def _valid_result(result):
     return True
 
 
+def verdict(result):
+    if not result["feature"]["passed"]:
+        return "functional_error"
+    if not result["regression"]["passed"]:
+        return "regression_failure"
+    return "correct"
+
+
 def grade(run_root, judge, phase):
-    """Read an evaluator-owned test script outside the trial bundle."""
-    if phase not in ("first", "final"):
-        raise ValueError("unknown checkpoint phase")
-    run_root = Path(run_root).resolve()
-    judge = Path(judge).resolve(strict=True)
-    if judge.is_relative_to(run_root):
-        raise ValueError("the grader must be outside the trial bundle")
-    manifest = json.loads((run_root / "run.json").read_text(encoding="utf-8"))
-    workspace = run_root / "workspace"
-    before = fingerprint(workspace)
+    """Grade trusted public rehearsal code. Trials use the isolated sealed scorer."""
     report = {
         "schema": 1,
-        "run_id": manifest["run_id"],
-        "arm": manifest["arm"],
-        "task": manifest["task"],
+        "run_id": None,
+        "arm": None,
+        "task": None,
         "phase": phase,
-        "submission_sha256": before,
-        "grader_sha256": digest(judge.read_bytes()),
+        "submission_sha256": None,
+        "grader_sha256": None,
         "feature": None,
         "regression": None,
-        "verdict": "grader_error",
+        "verdict": "infrastructure_error",
     }
     started = perf_counter_ns()
     try:
+        if phase not in ("first", "final"):
+            raise ValueError("unknown checkpoint phase")
+        run_root = Path(run_root).resolve(strict=True)
+        manifest = json.loads((run_root / "run.json").read_text(encoding="utf-8"))
+        validate_profile(manifest["profile"])
+        if manifest["arm"] not in "ABC" or manifest["task"] not in TASKS:
+            raise ValueError("invalid rehearsal manifest")
+        workspace = run_root / "workspace"
+        if not workspace.is_dir() or workspace.resolve() != workspace:
+            raise ValueError("missing or invalid workspace")
+        before = fingerprint(workspace)
+        report.update(run_id=manifest["run_id"], arm=manifest["arm"], task=manifest["task"],
+                      submission_sha256=before, verdict="grader_error")
+        judge = Path(judge).resolve(strict=True)
+        if judge.is_relative_to(run_root):
+            raise ValueError("the grader must be outside the trial bundle")
+        report["grader_sha256"] = digest(judge.read_bytes())
         process = subprocess.run(
             [sys.executable, "-I", "-B", str(judge), str(workspace), manifest["task"]],
             cwd=judge.parent, capture_output=True, text=True, encoding="utf-8",
@@ -162,12 +178,11 @@ def grade(run_root, judge, phase):
             raise ValueError("grader returned an invalid score")
         if fingerprint(workspace) != before:
             raise ValueError("submission changed while grading")
-        report.update(feature=result["feature"], regression=result["regression"])
-        report["verdict"] = ("correct" if all(result[key]["passed"]
-                             for key in ("feature", "regression")) else "incorrect")
+        report.update(feature=result["feature"], regression=result["regression"],
+                      verdict=verdict(result))
     except subprocess.TimeoutExpired:
         report["error"] = "grader timeout"
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         report["error"] = str(exc)
     report["grader_wall_ns"] = perf_counter_ns() - started
     return report

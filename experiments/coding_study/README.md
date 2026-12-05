@@ -97,68 +97,137 @@ rules still require inspecting the evidence. A `VERIFIED` flag from the
 runtime would apply only to its recorded scope. Functional scoring uses the
 service behavior.
 
-## Prepare and score a run
+## Register and calibrate
 
-Run the operator commands from a full authoring clone with Python 3.11+ and
-Git. Create a profile JSON file outside the repository containing:
+Use a full authoring clone, Python 3.11+, Git and Bubblewrap 0.9 on Linux
+(x86-64 Ubuntu or WSL2 in this rehearsal). Keep the trial and input files in
+an operator-owned directory outside the checkout. Set `ANCOP_BWRAP` if the
+approved Bubblewrap binary is outside `PATH`. The CI job installs the
+distribution package when needed.
 
-- `model` with the pinned model ID, plus `reasoning` and `sampling` objects
-  for the full fixed inference settings and seed.
-- `budget` with positive integer `wall_seconds`, `tokens`, and
-  `tool_calls`, and a positive integer `grader_timeout_seconds` at the top
-  level. Freeze these values before measuring any runs.
+The controller registers all requested task × A/B/C × repeat assignments
+before any execution. It freezes the profile, fixture, task text, contracts,
+adapter and engine pin. Each run has a unique session ID and a fresh
+workspace. Setup is timed separately from the budgeted run. Example
+**synthetic** profile and replay:
 
-```sh
-python -B -m experiments.coding_study prepare A dispatch-cost /trial-output/run-a --profile /operator/profile.json
-python -B -m experiments.coding_study prepare B dispatch-cost /trial-output/run-b --profile /operator/profile.json
-python -B -m experiments.coding_study prepare C dispatch-cost /trial-output/run-c --profile /operator/profile.json
-python -B -m experiments.coding_study grade /trial-output/run-c --phase final --judge /evaluator/acceptance.py
+```json
+{
+  "model": "synthetic-calibration",
+  "reasoning": {"effort": "fixed"},
+  "sampling": {"seed": 42},
+  "budget": {"wall_seconds": 30, "tokens": 1000, "tool_calls": 10},
+  "grader_timeout_seconds": 10,
+  "control": {
+    "tools": ["shell", "test"], "max_output_tokens": 20,
+    "tool_wall_seconds": 3, "max_model_calls": 20, "max_retries": 1
+  }
+}
 ```
 
-Use new directories outside the authoring checkout and expose only each
-run's `workspace/` to its participant. Each `run.json` records the task,
-arm, common fixture and task hashes, contract hash where applicable, engine
-pin where applicable, full starter hash, profile hash and local setup time.
-Check matching fixture, task and profile hashes in each triplet. Match the
-B/C contract hashes. Freeze the authoring commit, shared model instructions,
-and exact interpreter and tool versions. Use a fresh model session and worker per run, with equivalent
-initial tool configuration, no cross-run cache, history or answers, and
-access limited to the assigned workspace. Predeclare all task/seed/arm
-assignments and randomize arm execution order within task and seed. Start
-every planned run or record its infrastructure failure.
+```json
+[
+  {"usage": {"input_tokens": 3, "output_tokens": 2}, "action": {"type": "submit"}},
+  {"usage": {"input_tokens": 3, "output_tokens": 2}, "action": {"type": "finish"}}
+]
+```
 
-The operator stores immutable first-submission and final-at-cap snapshots,
-with the original run manifest and a `workspace/` directory in each. Seal the
-first checkpoint at the first declared delivery. Continue only within the
-fixed budget. The participant may use public tests and its own checks. Score
-both snapshots after the run and keep evaluator output outside the participant
-workspace. Supply the judge script from evaluator storage. The grader invokes
-it with the candidate workspace path and task ID, and expects one JSON object
-with `feature` and `regression` blocks. Each block has a boolean `passed`
-and a `failures` list of case IDs or descriptions. The `grade` command exits
-with status 0 when both
-passed, 1 means an observed candidate failure, and 2 means a grader error.
-The score records submission and judge hashes and independent grading time.
+```sh
+python -B -m experiments.coding_study register /operator/trial --task stock-summary --repetitions 1 --profile /operator/profile.json
+python -B -m experiments.coding_study calibrate /operator/trial stock-summary-A-1 --responses /operator/replay.json
+python -B -m experiments.coding_study score /operator/trial stock-summary-A-1 --phase final --cases /evaluator/cases.json
+python -B -m experiments.coding_study summarize /operator/trial --phase final
+```
 
-The included `rehearsal_judge.py` exercises sample acceptance conditions and
-rejects the starter's missing or incorrect behavior. It is a public author
-check. Before a model trial, an independent evaluator must derive and freeze
-additional cases from the same task and business specs, keep their contents
-private, and confirm they reject plausible wrong edits while passing correct
-solutions. The launcher copies allowed input files and tracks identities.
-For model-generated code, the operator must provide an isolated execution
-environment with the candidate limited to its snapshot and the evaluator
-controlling the test inputs and expected results. The local rehearsal is
-for trusted fixture code. The future trial must address exposure to this
-public study and its rehearsal cases, for example by selecting held-out
-task variants with the same APIs and family definitions.
+The calibration source is an operator-provided replay, with tool argv and
+usage receipts as synthetic inputs. `tool` actions select a frozen tool
+kind (`shell` or `test`) and an argv list. The other actions are `submit`
+(first declaration), `finish` (explicit final delivery), and `stop`
+(no final delivery). An operator-side clock and append-only run journal
+observe model requests, retry attempts, tool results, tests and submissions.
+A transient failure with metered usage can be retried subject to budget.
+Unknown usage is reported separately and stops further measured calls.
+
+The calibration controller checks wall, attempt, Token and tool limits
+before new work, passes a reduced per-request output ceiling, and adds
+input and output usage after each response. It stops after a reported
+overshoot. Input cost and provider billing for interrupted calls can be
+unknown at dispatch. The Token budget is a measured stop threshold.
+Tool processes have a wall deadline and private PID namespace. A timed-out
+process tree is terminated before the controller considers a checkpoint.
+
+## Seal and evaluate
+
+A first declaration publishes `first.json` exactly once. A final delivery
+publishes `final.json`. At a resource cutoff, modified work can be captured
+with `declared: false` and a separate budget-exhausted outcome. A clean stop
+without final delivery or an abnormal abort preserves the missing checkpoint.
+The seals contain the monotonic timestamp, phase, assignment, and actual
+files. Exclusive atomic publication keeps the first artifact in place.
+The evaluator verifies the seal digest against the controller's receipt
+before restoring it. Treat the operator and evaluator stores as trusted.
+
+Bubblewrap gives tools a writable `/work` for one participant. The granted
+contract and engine files are read-only mounts. Candidate evaluation mounts
+a verified snapshot read-only. Both use a separate user, PID, mount,
+network and IPC namespace, disposable temporary storage, a cleared
+environment, and only selected system runtime mounts. The trial store,
+sibling workspaces, credentials, and evaluator directory are outside the
+candidate mount. The host scorer sends one JSON request to the public
+`candidate_entry.py` bridge per case and compares the result on the host.
+Neither the case suite nor expected results nor final score logic is mounted
+in the candidate. This boundary is tested on Linux and WSL2. Windows can
+run the trusted rehearsal and initialization tests.
+
+Each evaluator-owned JSON suite has nonempty `feature` and `regression`
+lists. A case has an `id`, a `request` with a public service `operation`
+and positional `args` after the catalog argument, and an `expected` object
+with either `value` or an `error` class name. A request can include a
+`snapshot` with `format` (`csv` or `json`) and string `data`. Decimal
+results travel as `{"decimal": "4.70"}`. Expectations stay in the scorer.
+
+Both `score` and the trusted public `grade` rehearsal emit JSON. Exit 0 is
+correct. Exit 1 is an observed feature or regression failure. Exit 2 covers
+budget exhaustion without a checkpoint, non-delivery, and infrastructure or
+grader errors. The JSON verdict distinguishes these cases. Missing/corrupt
+run metadata is infrastructure failure. Missing or invalid judge inputs
+are grader failures. Use the shipped `rehearsal_judge.py` only for trusted
+public fixture rehearsal. For the formal trial, an independent evaluator
+must freeze equivalent, unpublished variants, case inputs, expectations
+and the judge revision privately before any model run.
+
+## Actual agent interface and admission
+
+Local Codex CLI 0.159.2 reported a ChatGPT sign-in. A metadata-only
+`model/list` from its App Server advertised `gpt-6.1-terra` as default
+and also listed `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`,
+`gpt-6-luna` and `gpt-5.6-luna`. This identifies selectable models.
+Their execution, usage, and entitlement for this trial need a live check.
+[Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
+`codex exec` supports explicit model and configuration overrides,
+ephemeral sessions and JSONL item, turn and error events. The documented
+`turn.completed` usage arrives after the turn. This inspection did not
+establish pre-request Token admission, complete failed-request usage, or a
+pre-dispatch cap for all built-in tools. No live adapter is enabled. The
+shortest trial path keeps Codex as the coding agent and uses one approved
+budget policy across A/B/C. A defensible fallback is a fixed external wall
+deadline and a cap on outer turns, with measured Token and tool usage as
+outcomes and unknown usage explicitly retained. If per-request limits are
+required, verify a credential-holding provider gateway that can gate calls,
+set output caps, and reconcile attempted and cancelled requests.
+[Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
+
+Before a first live run, authorize the selected model and provider route,
+freeze the identical agent configuration, toolset, isolation and budget
+policy, pre-register private variants and evaluator cases, and run a small
+authorized interface check. That check must verify actual configuration,
+usage including retries and interruptions, cancellation, safe credential
+routing and isolation for the real agent. The mock controller and candidate
+worker exercise the offline path. They do not establish live agent
+isolation or provider enforcement.
 
 ## Record and analyze resources
-
-The independent run controller must enforce the profile limits and record
-events from a monotonic clock, provider usage counters and tool logs. The
-starter does not launch a model or enforce a provider budget. Freeze the
-controller and score definitions before the real trial.
 
 | Record | Required observation |
 | --- | --- |
@@ -189,9 +258,11 @@ python -B -m unittest discover -s experiments/coding_study/tests -v
 ```
 
 The study suite creates temporary fixture workspaces. Set `ANCOP_STUDY_TMP`
-to the authorized scratch directory for the rehearsal. It checks arm parity
-and isolation, the independent score boundary, and a real C composition using
-the pinned engine, including the distinction between UNKNOWN and UNSAT.
+to the authorized scratch directory. Set `ANCOP_REQUIRE_ISOLATION=1` on Linux
+to require the Bubblewrap checks. They exercise arm isolation, seals, budget
+and retry handling, missing-grade accounting, and a detached descendant
+terminated at timeout. The original fixture tests also verify a C composition
+with the pinned engine and the distinction between UNKNOWN and UNSAT.
 
 In the implementation rehearsal, all 18 task/arm workspaces ran the same
 public suite. Temporary hand-authored positive controls passed the task and
@@ -207,5 +278,7 @@ describe rehearsal coverage, with future model outcomes measured separately.
 V0.3-A 在同一合成备件应用中设置六类任务，三组共享初始代码、业务说明、任务和预算。
 B/C 的能力契约逐字节一致，C 可使用固定版本的编译、计划检查与执行工具，也可编写
 Python。规划 `UNKNOWN` 记录为搜索未完成，能力缺失需结合实际代码和契约另行判定。
-首次和最终交付均依据功能和回归验收，记录失败和预算耗尽。当前只进行夹具与评估流程
-自测，正式模型对照需先完成独立设计审查并冻结未公开验收判据。
+控制器已用回放响应验证预算、中止、重试及首次和最终封存。WSL2 的低权限隔离已用
+合成探针验证，评分器在候选环境之外比较预期结果。缺失清单或判据和实际功能失败分别
+记账。真实 Codex 调用、服务端计量及实际 Agent 隔离仍需单独验证，正式试验还需由
+独立评价者冻结未公开任务与判据。

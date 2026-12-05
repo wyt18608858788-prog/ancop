@@ -25,6 +25,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Regression suite
         run: python -B -m unittest discover -s tests -v
+      - name: Install Bubblewrap for research isolation checks
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+      - name: Coding study and trial controller
+        env:
+          ANCOP_REQUIRE_ISOLATION: "1"
+        run: python -B -m unittest discover -s experiments/coding_study/tests -v
       - name: Reference solver and historical baselines
         run: |
           python -B -m experiments.planning

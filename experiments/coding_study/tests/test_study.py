@@ -53,7 +53,7 @@ class StudyTests(unittest.TestCase):
                     cwd=workspace, capture_output=True, text=True)
                 self.assertEqual(process.returncode, 0, process.stderr)
             baseline = study.grade(starts["A"][0], study.ROOT / "rehearsal_judge.py", "first")
-            self.assertEqual(baseline["verdict"], "incorrect", baseline)
+            self.assertEqual(baseline["verdict"], "functional_error", baseline)
             self.assertFalse(baseline["feature"]["passed"])
             self.assertTrue(baseline["regression"]["passed"])
 
@@ -63,8 +63,9 @@ class StudyTests(unittest.TestCase):
             study.prepare("A", "stock-summary", run, PROFILE)
         judge = run / "workspace" / "grader.py"
         judge.touch()
-        with self.assertRaisesRegex(ValueError, "outside"):
-            study.grade(run, judge, "final")
+        result = study.grade(run, judge, "final")
+        self.assertEqual(result["verdict"], "grader_error")
+        self.assertIn("outside", result["error"])
 
     def test_grader_error_is_distinct_from_candidate_failure(self):
         run, _ = self.prepare("B", "stock-summary")
