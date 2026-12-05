@@ -30,7 +30,7 @@ class StudyTests(unittest.TestCase):
         manifest = study.prepare(arm, task, target, PROFILE)
         return target, manifest
 
-    def test_only_the_treatment_varies_for_all_six_tasks(self):
+    def test_only_the_treatment_varies_for_each_task(self):
         for task in study.TASKS:
             starts = {arm: self.prepare(arm, task) for arm in "ABC"}
             manifests = [manifest for _, manifest in starts.values()]

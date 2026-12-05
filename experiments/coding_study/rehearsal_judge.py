@@ -96,6 +96,20 @@ def cross_depot(service, catalog):
     require_raises(KeyError, service.quote, catalog, "West", "Bolt", 1)
 
 
+def firm_dispatch(service, catalog):
+    cases = json.loads(Path(__file__).with_name("firm_dispatch_cases.json").read_text(encoding="utf-8"))
+    errors = {"KeyError": KeyError, "ValueError": ValueError}
+    for case in cases["feature"]:
+        args, expected = case["request"]["args"], case["expected"]
+        try:
+            if "error" in expected:
+                require_raises(errors[expected["error"]], service.firm_dispatch_cost, catalog, *args)
+            else:
+                require_money(service.firm_dispatch_cost(catalog, *args), expected["value"]["decimal"])
+        except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise AssertionError(f"{case['id']}: {exc}") from exc
+
+
 def unchanged_service(service, catalog, task):
     require_equal(service.available_units(catalog, "North", "Bolt"), 7)
     require_equal(service.available_units(catalog, "South", "Seal"), 0)
@@ -109,7 +123,7 @@ def unchanged_service(service, catalog, task):
 def assess(workspace, task):
     sys.path.insert(0, str(workspace))
     operations = {
-        "stock-summary": summaries, "dispatch-cost": dispatch,
+        "stock-summary": summaries, "dispatch-cost": dispatch, "firm-dispatch": firm_dispatch,
         "discount-policy": quote_tier, "snapshot-backend": json_backend,
         "replenishment-cost": replenishment, "cross-depot-quote": cross_depot,
     }

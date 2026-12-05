@@ -17,6 +17,33 @@ Return a two-place `Decimal` using half-up rounding. A request for zero
 units costs zero. Reject quantities outside the service API's integer
 contract with `ValueError` and preserve the missing-pair error.
 """,
+    "firm-dispatch": """# Composition: firm dispatch with feed outages
+
+Add `depot.service.firm_dispatch_cost(catalog, depot, part, requested, observations, unavailable)`.
+Bill the smaller of requested units and net available units at the applicable
+undiscounted unit tariff. Return a two-place `Decimal` using half-up rounding.
+Validate the requested quantity with the existing nonnegative-integer rule.
+For a valid request of zero units, return `Decimal("0.00")` without a source lookup.
+
+For stock and price independently, prefer a matching confirmed observation.
+Otherwise use live catalog availability or the live catalog unit price,
+respectively. `unavailable` lists the live feeds that cannot be used
+(`stock`, `price`, or both); it is empty when both feeds are healthy. If a
+required feed is unavailable and there is no matching confirmation, raise
+`KeyError` even if the catalog still contains a row. Preserve `KeyError` when a
+required live lookup has no row. Two confirmations can cover an order with
+no live catalog row.
+
+Each observation has `kind`, `depot`, `part`, and `value`. A confirmation
+matches both the case-sensitive depot and part. `net_available` carries
+available units after reservations, and `unit_tariff` carries a decimal
+price per unit. Feed records may also contain `on_hand` counts and
+`quote_total` full-order prices. Those values have different business
+meanings and are ineligible. Ignore observations for other scopes.
+Inputs use ASCII identifier scopes, well-formed observations, nonnegative
+integer counts and finite nonnegative decimal strings for money. There is
+at most one observation of each kind for a given depot and part.
+""",
     "discount-policy": """# Business rule change: order quote tiers
 
 Change `depot.service.quote` so that orders of three or more units get a 15%

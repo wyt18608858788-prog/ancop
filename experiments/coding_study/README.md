@@ -28,6 +28,7 @@ regressions. It uses synthetic data and the standard library.
 | --- | --- |
 | `stock-summary` | An availability and reorder summary for the requested depot and part |
 | `dispatch-cost` | In-stock shipment quantity combined with the matching unit price |
+| `firm-dispatch` | Scoped shipment cost when stock or price feeds are unavailable |
 | `discount-policy` | A revised quote tier and rounding behavior |
 | `snapshot-backend` | A JSON snapshot reader behind the existing service, with CSV compatibility |
 | `replenishment-cost` | A whole-pack purchasing calculation that reuses scoped inventory and prices |
@@ -60,6 +61,47 @@ and their required onboarding support. Count guide and example setup and
 consumption as part of C's costs. Record actual use, which remains optional
 in the comparison. A guided usability run requiring ANCOP is outside that
 comparison.
+
+## Capability composition value study
+
+The `firm-dispatch` family asks for a firm shipment price with two independent
+dependencies. Live stock requires on-hand and reservation reads to compute net
+availability. A matching stock confirmation can supply the net amount directly.
+The price comes from a live unit-price read or a matching tariff confirmation.
+Units that can ship and the unit tariff then determine the rounded line total.
+The public calibration covers healthy feeds, either outage, both outages with
+no live row, and a missing authorised fallback. Include `stock-summary` as a
+small-task boundary and keep results stratified by task family.
+
+An on-hand count and a net confirmation share a decimal payload in ANCL and
+have different nominal types. A whole-order quote has a different business
+meaning from a unit tariff. Scope is the ordered depot/part pair. The fixture
+treats the observations as already classified by the caller's trusted feed.
+Python handles feed availability, record eligibility, precedence, and the
+public API's integer and missing-row semantics. In an ANCOP solution, the adapter
+can expose eligible observations as typed givens, withhold unavailable read
+grants, and plan and execute the supported portion. The design makes no claim
+about verifying a feed's authenticity or freshness.
+
+Run the public author-side controls with the existing study suite. They use
+the normal Python service API and the same sealed evaluator for Python and
+ANCOP implementations. The nonsecret `firm_dispatch_cases.json` and control
+implementations remain outside participant workspaces. For a real comparison,
+the independent evaluator prepares and freezes unpublished matched task text,
+input snapshots, cases, and evaluator revision in a private authoring checkout
+before registration. A change variant can start from an identical frozen
+implementation in all arms and remove one live feed. This isolates adaptation
+work from implementing the original feature. Treat the published cases and
+controls as calibration material for this study.
+
+Record first and final correctness and time to the first independently correct
+seal. Include discovery, tool use, test and repair time, and report censored
+attempts at the common deadline. Record request and tool counts, cached and
+uncached tokens, source-line changes, repair rounds, and regressions. Account
+for contract creation and maintenance separately from per-task contract and
+tool use. Apply the same functional and regression criteria to every arm.
+Track valid ANCOP adoption separately from correctness, including attempts
+with extra cost, worse outcomes, or no observed benefit.
 
 ## Goal and gap review
 
@@ -302,7 +344,7 @@ and retry handling, missing-grade accounting, and a detached descendant
 terminated at timeout. The original fixture tests also verify a C composition
 with the pinned engine and the distinction between UNKNOWN and UNSAT.
 
-In the implementation rehearsal, all 18 task/arm workspaces ran the same
+In the original six-task rehearsal, all 18 task/arm workspaces ran the same
 public suite. Temporary hand-authored positive controls passed the task and
 regression assessor in all 18 workspaces. The C dispatch control used a
 checked ANCL plan through its Python service API. The assessor rejected 18
