@@ -1,200 +1,12 @@
-"""Registry and compiler for finite typed capability composition."""
-
+"""Bounded capability regression planning and in-process compiler API."""
 from dataclasses import dataclass
-from decimal import Decimal
 from itertools import count
-from typing import Callable
 
-from .syntax import Capability, Port, Program, TypeDecl, TypeRef
-
-
-class CompileError(ValueError):
-    pass
-
-
-class RuntimeErrorANCL(ValueError):
-    pass
-
-
-EFFECTS = frozenset({"pure", "read", "write", "transaction", "external"})
-EXECUTABLE_EFFECTS = frozenset({"pure", "read"})
-
-
-@dataclass(frozen=True)
-class Value:
-    type_name: str
-    attrs: tuple[str, ...]
-    payload: Decimal | str
-
-
-@dataclass(frozen=True)
-class Implementation:
-    id: str
-    contract: Capability
-    call: Callable[[dict[str, Value], dict[str, str]], Value]
-    source: str | None = None  # trusted lineage for direct reads
-
-
-@dataclass(frozen=True)
-class Host:
-    catalogs: dict[str, Program]
-    implementations: dict[str, Implementation]
-
-
-@dataclass(frozen=True)
-class Registered:
-    contract: Capability
-    implementations: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class Registry:
-    types: dict[str, TypeDecl]
-    producers: dict[str, tuple[Registered, ...]]
-
-
-@dataclass(frozen=True)
-class GoalIR:
-    name: str
-    output: TypeRef
-    allow: frozenset[str]
-    givens: tuple[Port, ...]
-
-
-@dataclass(frozen=True)
-class Edge:
-    port: str
-    source: str
-    expected: TypeRef
-
-
-@dataclass(frozen=True)
-class Step:
-    id: str
-    contract: Capability
-    implementation: str
-    alternatives: tuple[str, ...]
-    inputs: tuple[Edge, ...]
-    output: TypeRef
-    parameters: tuple[tuple[str, str], ...]
-    pending: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class PlanIR:
-    goal: GoalIR
-    types: tuple[TypeDecl, ...]
-    steps: tuple[Step, ...]
-    result: str
-    schema: str = "ancl.plan.v0.1"
-
-
-def index(items, key, label):
-    result = {}
-    for item in items:
-        name = key(item)
-        if name in result:
-            raise CompileError(f"duplicate {label}: {name}")
-        result[name] = item
-    return result
-
-
-def check_type(ref, types, parameters=(), *, dynamic=False):
-    decl = types.get(ref.name)
-    if decl is None or len(decl.dimensions) != len(ref.attrs):
-        raise CompileError(f"unknown type or incorrect arity: {ref}")
-    for attr in ref.attrs:
-        if (attr.startswith("$") and attr[1:] not in parameters) or (attr == "?" and not dynamic):
-            raise CompileError(f"invalid attribute {attr} in {ref}")
-
-
-def check_contract(cap, types):
-    if cap.version < 1 or len(set(cap.parameters)) != len(cap.parameters):
-        raise CompileError(f"{cap.name}: invalid version or duplicate parameter")
-    if cap.effect not in EFFECTS or (cap.effect != "pure" and not cap.permission):
-        raise CompileError(f"{cap.name}: invalid effect or missing permission")
-    inputs = index(cap.inputs, lambda port: port.name, "input port")
-    if cap.output.name in inputs or len(inputs) > 16:
-        raise CompileError(f"{cap.name}: conflicting output name or more than 16 inputs")
-    ports = (*cap.inputs, cap.output)
-    for port in ports:
-        check_type(port.type, types, cap.parameters)
-    used = {a[1:] for p in ports for a in p.type.attrs if a.startswith("$")}
-    if used != set(cap.parameters):
-        raise CompileError(f"{cap.name}: unused type parameter")
-    for condition in cap.requires:
-        op, args = condition.operation, condition.args
-        if op == "==":
-            if any(a == "?" or (a.startswith("$") and a[1:] not in used) for a in args):
-                raise CompileError(f"{cap.name}: invalid attribute requirement {condition}")
-            if not any(a.startswith("$") for a in args) and args[0] != args[1]:
-                raise CompileError(f"{cap.name}: unsatisfiable requirement {condition}")
-        elif not (op == "nonnegative" and len(args) == 1 and args[0] in inputs
-                  and types[inputs[args[0]].type.name].payload == "decimal"):
-            raise CompileError(f"{cap.name}: invalid requirement {condition}")
-    for condition in cap.verifies:
-        op, args = condition.operation, condition.args
-        if op not in {"equal", "unchanged"} or len(args) != 2 or args[0] != cap.output.name or args[1] not in inputs:
-            raise CompileError(f"{cap.name}: invalid verification {condition}")
-        ref_type = inputs[args[1]].type
-        out_type = cap.output.type
-        if (ref_type.attrs != out_type.attrs
-                or types[ref_type.name].dimensions != types[out_type.name].dimensions
-                or types[ref_type.name].payload != types[out_type.name].payload):
-            raise CompileError(f"{cap.name}: verification reference must share output dimensions and payload")
-
-
-def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalIR]:
-    catalogs = []
-    for name in program.imports:
-        if name not in host.catalogs:
-            raise CompileError(f"unknown host catalog: {name}")
-        catalogs.append(host.catalogs[name])
-    modules = [*catalogs, program]
-    types = index((t for m in modules for t in m.types), lambda t: t.name, "type")
-    host_types = {t.name: t for catalog in host.catalogs.values() for t in catalog.types}
-    for t in types.values():
-        if len(set(t.dimensions)) != len(t.dimensions) or t.payload not in {"decimal", "text"}:
-            raise CompileError(f"{t.name}: invalid dimensions or payload")
-        if t.name in host_types and host_types[t.name] != t:
-            raise CompileError(f"{t.name}: cannot redefine a host type")
-    contracts = index((c for m in modules for c in m.capabilities), lambda c: c.key, "contract")
-    for cap in contracts.values():
-        check_contract(cap, types)
-    bindings = index((b for m in modules for b in m.bindings), lambda b: b.implementation, "binding")
-    bound = {key: [] for key in contracts}
-    for name, b in bindings.items():
-        cap = contracts.get((b.capability, b.version))
-        impl = host.implementations.get(name)
-        if cap is None:
-            raise CompileError(f"{name}: binding references an unknown contract")
-        if impl is None:
-            continue
-        if impl.id != name or impl.contract != cap:
-            raise CompileError(f"{name}: binding has no equivalent host contract")
-        if (cap.effect == "read") != bool(impl.source):
-            raise CompileError(f"{name}: read binding requires trusted source lineage")
-        bound[cap.key].append(name)
-    producers = {}
-    for key, cap in sorted(contracts.items()):
-        entry = Registered(cap, tuple(sorted(bound[key])))
-        producers.setdefault(cap.output.type.name, []).append(entry)
-    for port in index(program.givens, lambda p: p.name, "given").values():
-        check_type(port.type, types, dynamic=True)
-    goals = index(program.goals, lambda g: g.name, "goal")
-    for goal in goals.values():
-        check_type(goal.output, types)
-        if not set(goal.allow) <= EFFECTS or len(set(goal.allow)) != len(goal.allow):
-            raise CompileError(f"{goal.name}: invalid effect allow list")
-        if (goal.resolve, goal.compose) != ("registry", "auto"):
-            raise CompileError(f"{goal.name}: expected resolve: registry; compose: auto;")
-    if goal_name is None and len(goals) == 1:
-        goal_name = next(iter(goals))
-    if goal_name not in goals:
-        raise CompileError("select an existing goal with --goal (required for multiple goals)")
-    goal = goals[goal_name]
-    registry = Registry(types, {t: tuple(entries) for t, entries in producers.items()})
-    return registry, GoalIR(goal.name, goal.output, frozenset(goal.allow), program.givens)
+from .ir import (Edge, GoalIR, PlanIR, Step, contract_digest, established_checks,
+                 full_binding, obligations, required_parameters)
+from .semantics import (CompileError, Host, Implementation, RuntimeErrorANCL, Value, check_access,
+                        Registered, deterministic_binding, lower)
+from .syntax import Port, Program, TypeRef
 
 
 @dataclass(frozen=True)
@@ -248,25 +60,122 @@ class Choice:
     children: tuple["Choice", ...] = ()
 
 
-def check_access(cap, goal, grants, error):
-    if cap.effect not in EXECUTABLE_EFFECTS or cap.effect not in goal.allow:
-        raise error(f"{cap.name}@{cap.version}: effect {cap.effect} is not executable/allowed")
-    if cap.permission and cap.permission not in grants:
-        raise error(f"{cap.name}@{cap.version}: missing permission {cap.permission}")
+@dataclass(frozen=True)
+class SearchLimits:
+    max_visits: int = 8000
+    max_depth: int = 24
+    max_steps: int = 4096
+    max_contracts: int = 512
+    max_facts: int = 128
+    max_types: int = 128
+
+    def __post_init__(self):
+        if not 0 <= self.max_depth <= 24:
+            raise ValueError("max_depth must be between 0 and 24")
+        if min(self.max_visits, self.max_steps, self.max_contracts, self.max_facts, self.max_types) < 1:
+            raise ValueError("resource limits must be positive")
+
+
+@dataclass(frozen=True)
+class PlanningResult:
+    status: str
+    plan: PlanIR | None
+    visits: int
+    memo_hits: int
+    diagnostics: tuple[str, ...]
+
+
+class PlanningError(CompileError):
+    def __init__(self, result):
+        self.result = result
+        super().__init__(f"{result.status}: {'; '.join(result.diagnostics)}")
+
+
+class SearchLimit(Exception):
+    pass
+
+
+class PlanSizeLimit(SearchLimit):
+    pass
+
+
+class Recipes:
+    """A replayable stream of complete symbolic choices within one height."""
+    def __init__(self, source):
+        self.source = source
+        self.items = []
+
+    def __iter__(self):
+        index = 0
+        while True:
+            if index == len(self.items):
+                try:
+                    choice, _ = next(self.source)
+                except StopIteration:
+                    return
+                self.items.append(choice)
+            yield self.items[index]
+            index += 1
+
+
+def nominal_heights(facts, producers):
+    """Lower bounds in a relaxation that forgets all attribute constraints."""
+    heights = {actual.name: 0 for _, actual in facts}
+    changed = True
+    while changed:
+        changed = False
+        for name, candidates in producers.items():
+            for candidate in candidates:
+                inputs = candidate.contract.inputs
+                if all(port.type.name in heights for port in inputs):
+                    height = 1 + max((heights[port.type.name] for port in inputs), default=0)
+                    if name not in heights or height < heights[name]:
+                        heights[name] = height
+                        changed = True
+    return heights
+
+
+def closed_types(facts, producers):
+    """Exclude any dependency cone that can see variables or dynamic givens."""
+    open_names = {t.name for _, t in facts if any(isinstance(a, Var) for a in t.attrs)}
+    changed = True
+    while changed:
+        before = len(open_names)
+        for name, candidates in producers.items():
+            if any(c.contract.parameters or any(p.type.name in open_names for p in c.contract.inputs)
+                   for c in candidates):
+                open_names.add(name)
+        changed = len(open_names) != before
+    return frozenset(open_names)
 
 
 class Search:
-    def __init__(self, registry, goal, grants):
-        self.registry = registry
-        self.goal = goal
-        self.grants = grants
+    def __init__(self, registry, goal, grants, limits):
+        self.goal, self.limits = goal, limits
         self.ids = count()
-        self.facts = [
-            (p.name, TermType(p.type.name, tuple(self.fresh() if a == "?" else a for a in p.type.attrs)))
-            for p in goal.givens
-        ]
+        self.visits = self.memo_hits = 0
+        self.cutoff = False
         self.diagnostics = {}
-        self.visits = 0
+        self.memo = {}
+        self.facts = sorted(
+            ((p.name, TermType(p.type.name, tuple(self.fresh() if a == "?" else a for a in p.type.attrs)))
+             for p in goal.givens),
+            key=lambda entry: (sum(isinstance(a, Var) for a in entry[1].attrs), entry[0]),
+        )
+        self.producers = {}
+        for name, candidates in registry.producers.items():
+            for candidate in candidates:
+                cap = candidate.contract
+                try:
+                    check_access(cap, goal, grants, CompileError)
+                    if not candidate.implementations:
+                        raise CompileError("missing implementation")
+                except CompileError as error:
+                    self.note(f"{cap.name}@{cap.version}: {error}")
+                else:
+                    self.producers.setdefault(name, []).append(candidate)
+        self.heights = nominal_heights(self.facts, self.producers)
+        self.open_names = closed_types(self.facts, self.producers)
 
     def fresh(self):
         return Var(next(self.ids))
@@ -275,120 +184,197 @@ class Search:
         if len(self.diagnostics) < 24:
             self.diagnostics[message] = None
 
-    def match(self, target, env, stack=()):
+    def tick(self):
+        if self.visits >= self.limits.max_visits:
+            raise SearchLimit(f"search limit: {self.limits.max_visits} visits")
         self.visits += 1
-        if self.visits > 8000:
-            raise CompileError("search limit: 8000 dependency visits")
-        if len(stack) >= 24:
-            self.note("search depth limit: 24 dependencies")
+
+    def match(self, target, env, depth):
+        self.tick()
+        normalized = TermType(target.name, tuple(resolve(a, env) for a in target.attrs))
+        if normalized.name in self.open_names or any(isinstance(a, Var) for a in normalized.attrs):
+            yield from self.expand(target, env, depth)
             return
+        key = (normalized, depth)
+        cached = self.memo.get(key)
+        if cached is None:
+            cached = self.memo[key] = Recipes(self.expand(normalized, {}, depth))
+        else:
+            self.memo_hits += 1
+        for choice in cached:
+            self.tick()
+            yield choice, env
+
+    def expand(self, target, env, depth):
         for name, actual in self.facts:
             if actual.name != target.name:
                 continue
+            self.tick()
             try:
                 updated = unify_types(target, actual, env)
             except CompileError as error:
                 self.note(f"given {name}: {error}")
                 continue
-            yield Choice(target, actual, "given:" + name, {}), updated
-        concrete = TermType(target.name, tuple(resolve(a, env) for a in target.attrs))
-        if all(isinstance(a, str) for a in concrete.attrs) and concrete in stack:
-            self.note(f"dependency cycle for {concrete.name}{concrete.attrs}")
-            return
-        for candidate in self.registry.producers.get(target.name, ()):
+            yield Choice(target, actual, f"given:{name}", {}), updated
+        for candidate in self.producers.get(target.name, ()):
+            self.tick()
             cap = candidate.contract
             parameters = {name: self.fresh() for name in cap.parameters}
             actual = instantiate(cap.output.type, parameters)
             try:
                 updated = unify_types(target, actual, env)
-                check_access(cap, self.goal, self.grants, CompileError)
-                if not candidate.implementations:
-                    raise CompileError("missing implementation")
                 for condition in cap.requires:
                     if condition.operation == "==":
-                        unify(*(parameters[a[1:]] if a.startswith("$") else a
-                                for a in condition.args), updated)
+                        left, right = (parameters[a[1:]] if a.startswith("$") else a for a in condition.args)
+                        unify(left, right, updated)
             except CompileError as error:
                 self.note(f"{cap.name}@{cap.version}: {error}")
                 continue
             ports = tuple(instantiate(port.type, parameters) for port in cap.inputs)
-            for children, completed in self.dependencies(ports, 0, updated, (*stack, concrete)):
+            if any(port.name not in self.heights for port in ports):
+                continue
+            lower_bound = 1 + max((self.heights[port.name] for port in ports), default=0)
+            if lower_bound > depth:
+                self.cutoff = True
+                continue
+            for children, completed in self.dependencies(ports, 0, updated, depth - 1):
                 yield Choice(target, actual, candidate, parameters, children), completed
-        self.note(f"no producer for {concrete.name}{concrete.attrs}")
+        self.note(f"no producer for {target.name}{target.attrs}")
 
-    def dependencies(self, ports, offset, env, stack):
+    def dependencies(self, ports, offset, env, depth):
         if offset == len(ports):
             yield (), env
             return
-        for child, updated in self.match(ports[offset], env, stack):
-            for rest, completed in self.dependencies(ports, offset + 1, updated, stack):
+        for child, updated in self.match(ports[offset], env, depth):
+            for rest, completed in self.dependencies(ports, offset + 1, updated, depth):
                 yield (child, *rest), completed
 
-    def executable(self, node, env):
-        if isinstance(node.source, str):
+    def executable(self, node, env, checked):
+        if isinstance(node.source, str) or id(node) in checked:
             return True
         cap = node.source.contract
         available = {resolve(a, env) for child in node.children for a in child.expected.attrs}
-        required = set(cap.parameters) if cap.effect == "read" else {
-            a[1:] for c in cap.requires if c.operation == "=="
-            for a in c.args if a.startswith("$")
-        }
-        for name in sorted(required):
+        for name in sorted(required_parameters(cap)):
             term = resolve(node.parameters[name], env)
             if isinstance(term, Var) and term not in available:
                 self.note(f"{cap.name}: parameter ${name} unavailable before execution")
                 return False
-        return all(self.executable(child, env) for child in node.children)
+        if not all(self.executable(child, env, checked) for child in node.children):
+            return False
+        checked.add(id(node))
+        return True
 
 
-def compile_goal(program: Program, host: Host, grants: frozenset[str], goal_name=None) -> PlanIR:
-    registry, goal = lower(program, host, goal_name)
-    search = Search(registry, goal, grants)
-    try:
-        solved = next(((node, env) for node, env in search.match(instantiate(goal.output, {}), {})
-                       if search.executable(node, env)), None)
-    except RecursionError as error:
-        raise CompileError("search stack limit reached") from error
-    if solved is None:
-        reasons = "; ".join(search.diagnostics)
-        raise CompileError(f"cannot compose {goal.name} -> {goal.output}: {reasons}")
-    choice, env = solved
-    steps = []
+class PlanBuilder:
+    def __init__(self, env, host, grants, max_steps):
+        self.env, self.host, self.grants, self.max_steps = env, host, grants, max_steps
+        self.steps, self.facts = [], {}
+        self.recipes, self.bindings = {}, {}
 
-    def term(value):
-        resolved = resolve(value, env)
+    def term(self, value):
+        resolved = resolve(value, self.env)
         return f"?{resolved.id}" if isinstance(resolved, Var) else resolved
 
-    def type_ref(value):
-        return TypeRef(value.name, tuple(term(a) for a in value.attrs))
+    def type_ref(self, value):
+        return TypeRef(value.name, tuple(self.term(a) for a in value.attrs))
 
-    def emit(node):
+    def emit(self, node):
         if isinstance(node.source, str):
-            return node.source
+            name = node.source.removeprefix("given:")
+            actual = self.type_ref(node.actual)
+            self.facts[name] = Port(name, actual)
+            return node.source, all(not a.startswith("?") for a in actual.attrs)
+        if id(node) in self.recipes:
+            return self.recipes[id(node)], True
+
         cap = node.source.contract
-        edges = tuple(Edge(port.name, emit(child), type_ref(child.expected))
-                      for port, child in zip(cap.inputs, node.children))
-        params = tuple((name, term(var)) for name, var in node.parameters.items())
-        output = type_ref(node.actual)
-        pending = [f"input {edge.port} matches {edge.expected}" for edge in edges]
-        pending.extend(str(c) for c in cap.requires
-                       if c.operation != "=="
-                       or any(a.startswith("$") and dict(params)[a[1:]].startswith("?") for a in c.args))
-        pending.extend(f"verify {c}" for c in cap.verifies)
-        pending.append(f"output {cap.output.name} matches {output}")
+        children = tuple(self.emit(child) for child in node.children)
+        edges = tuple(Edge(port.name, source, self.type_ref(child.expected))
+                      for port, child, (source, _) in zip(cap.inputs, node.children, children))
+        params = tuple((name, self.term(var)) for name, var in node.parameters.items())
+        output = self.type_ref(node.actual)
         implementations = node.source.implementations
-        step = Step(f"step:{len(steps) + 1}", cap, implementations[0],
-                    implementations[1:], edges, output, params, tuple(pending))
-        steps.append(step)
-        return step.id
+        reusable = (deterministic_binding(node.source, self.host)
+                    and all(shared for _, shared in children) and full_binding(edges, output, params))
+        key = (cap, implementations, edges, output, params, self.grants)
+        if reusable and key in self.bindings:
+            step = self.bindings[key]
+        else:
+            if len(self.steps) >= self.max_steps:
+                raise PlanSizeLimit(f"plan size limit: {self.max_steps} execution steps")
+            step = f"step:{len(self.steps) + 1}"
+            self.steps.append(Step(step, cap, contract_digest(cap), implementations[0],
+                                   implementations[1:], edges, output, params))
+        if reusable:
+            self.bindings[key] = self.recipes[id(node)] = step
+        return step, reusable
 
-    result = emit(choice)
-    return PlanIR(goal, tuple(sorted(registry.types.values(), key=lambda t: t.name)),
-                  tuple(steps), result)
+    def build(self, program, registry, goal, node):
+        result, _ = self.emit(node)
+        steps = tuple(self.steps)
+        facts = tuple(self.facts[name] for name in sorted(self.facts))
+        types = tuple(sorted(registry.types.values(), key=lambda t: t.name))
+        return PlanIR(goal, types, steps, result, program, self.grants, facts,
+                      established_checks(goal, steps), obligations(goal, facts, steps, result))
 
 
-# Public API. Runtime consumes Plan IR without parsing ANCL or resolving capabilities.
+def solve_goal(program: Program, host: Host, grants: frozenset[str], goal_name=None,
+               *, limits=SearchLimits()) -> PlanningResult:
+    """Decide SAT/UNSAT or report a resource/fragment cutoff as UNKNOWN."""
+    grants = frozenset(grants)
+    registry, goal = lower(program, host, goal_name)
+    if (sum(map(len, registry.producers.values())) > limits.max_contracts
+            or len(goal.givens) > limits.max_facts or len(registry.types) > limits.max_types):
+        return PlanningResult("UNKNOWN", None, 0, 0, ("catalog or fact count exceeds search limits",))
+
+    search = Search(registry, goal, grants, limits)
+    start_depth = search.heights.get(goal.output.name)
+    if start_depth is None:
+        return PlanningResult("UNSAT", None, search.visits, search.memo_hits,
+                              (f"dependency cycle or no producer reachable for {goal.output}",
+                               *search.diagnostics))
+    target = instantiate(goal.output, {})
+    size_cutoff = None
+    try:
+        for depth in range(start_depth, limits.max_depth + 1):
+            search.cutoff = False
+            # Streams are reused within one height iteration. Their later replay
+            # could otherwise hide a cutoff recorded by a previous iteration.
+            search.memo.clear()
+            for node, env in search.match(target, {}, depth):
+                if not search.executable(node, env, set()):
+                    continue
+                try:
+                    plan = PlanBuilder(env, host, grants, limits.max_steps).build(program, registry, goal, node)
+                except PlanSizeLimit as error:
+                    size_cutoff = str(error)
+                    continue
+                from .checker import check_plan
+                check_plan(plan, host, grants, program=program, goal_name=goal.name)
+                return PlanningResult("SAT", plan, search.visits, search.memo_hits, ())
+            if not search.cutoff and size_cutoff is None:
+                return PlanningResult("UNSAT", None, search.visits, search.memo_hits, tuple(search.diagnostics))
+            if not search.cutoff:
+                break
+    except (SearchLimit, RecursionError) as error:
+        reason = "search recursion limit" if isinstance(error, RecursionError) else str(error)
+    else:
+        reason = size_cutoff if size_cutoff and not search.cutoff else f"dependency depth limit: {limits.max_depth}"
+    if size_cutoff is not None and size_cutoff != reason:
+        diagnostics = (reason, size_cutoff, *search.diagnostics)
+    else:
+        diagnostics = (reason, *search.diagnostics)
+    return PlanningResult("UNKNOWN", None, search.visits, search.memo_hits, diagnostics)
+
+
+def compile_goal(program: Program, host: Host, grants: frozenset[str], goal_name=None,
+                 *, limits=SearchLimits()) -> PlanIR:
+    outcome = solve_goal(program, host, grants, goal_name, limits=limits)
+    if outcome.plan is None:
+        raise PlanningError(outcome)
+    return outcome.plan
+
+
 def run(plan, host, grants, *, facts=None, replacements=None):
     from .runtime import execute
-
     return execute(plan, host, grants, facts=facts, replacements=replacements)

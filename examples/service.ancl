@@ -1,0 +1,10 @@
+use service;
+given staff: StaffSlots<SiteA,Morning>;
+given rooms: RoomSlots<SiteA,Morning>;
+
+goal Capacity {
+    output: ServiceCapacity<SiteA,Morning>;
+    allow: pure;
+    resolve: registry;
+    compose: auto;
+}

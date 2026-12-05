@@ -1,0 +1,4 @@
+{
+  "staff": {"type": "StaffSlots", "attrs": ["SiteA", "Morning"], "decimal": "12"},
+  "rooms": {"type": "RoomSlots", "attrs": ["SiteA", "Morning"], "decimal": "9"}
+}
