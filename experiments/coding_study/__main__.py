@@ -32,6 +32,7 @@ def main():
     registry = subcommands.add_parser("register", help="freeze calibration assignments")
     registry.add_argument("directory", type=Path)
     registry.add_argument("--profile", required=True, type=Path)
+    registry.add_argument("--criteria-dir", required=True, type=Path)
     registry.add_argument("--task", choices=tuple(TASKS), action="append", required=True)
     registry.add_argument("--repetitions", type=int, default=1)
     run = subcommands.add_parser("calibrate", help="run one scripted calibration assignment")
@@ -55,7 +56,8 @@ def main():
             result = grade(args.directory, args.judge, args.phase)
             exit_code = score_exit(result)
         elif args.action == "register":
-            result = register(args.directory, read_json(args.profile), args.task, args.repetitions)
+            result = register(args.directory, read_json(args.profile), args.task, args.repetitions,
+                              criteria_dir=args.criteria_dir)
         elif args.action == "calibrate":
             result = calibrate(args.directory, args.assignment, read_json(args.responses))
             exit_code = 2 if result["outcome"] == "infrastructure_error" else 0

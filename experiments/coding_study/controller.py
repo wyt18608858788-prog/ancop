@@ -9,7 +9,11 @@ from uuid import uuid4
 
 from .checkpoints import files_in, publish, seal
 from .sandbox import IsolationError, Sandbox
-from .study import ENGINE, REPOSITORY, ROOT, TASKS, canonical, digest, fingerprint, prepare, validate_profile
+from .study import (ENGINE, REPOSITORY, ROOT, TASKS, canonical, digest, fingerprint,
+                    prepare, task_text, validate_cases, validate_profile)
+
+
+EVALUATION_PROTOCOL = "depot-sealed-v2"
 
 
 def read_json(path):
@@ -18,6 +22,8 @@ def read_json(path):
 
 def validate_trial_profile(profile):
     validate_profile(profile)
+    if type(profile.get("case_timeout_seconds")) is not int or profile["case_timeout_seconds"] < 1:
+        raise ValueError("case_timeout_seconds must be a positive integer")
     settings = profile.get("control")
     if not isinstance(settings, dict):
         raise ValueError("missing control policy")
@@ -40,7 +46,7 @@ def authored_inputs():
     }
 
 
-def register(root, profile, tasks, repetitions):
+def register(root, profile, tasks, repetitions, *, criteria_dir):
     validate_trial_profile(profile)
     if not tasks or len(set(tasks)) != len(tasks) or set(tasks) - TASKS.keys():
         raise ValueError("select distinct calibration tasks")
@@ -49,12 +55,25 @@ def register(root, profile, tasks, repetitions):
     root = Path(root).resolve()
     if root.is_relative_to(REPOSITORY):
         raise ValueError("the operator store must be outside the authoring checkout")
+    evaluations = {}
+    for task in tasks:
+        path = (Path(criteria_dir) / f"{task}.json").resolve(strict=True)
+        if path.is_relative_to(REPOSITORY):
+            raise ValueError("keep evaluation criteria outside the authoring checkout")
+        raw = path.read_bytes()
+        validate_cases(json.loads(raw))
+        evaluations[task] = {
+            "task_sha256": digest(task_text(task)),
+            "cases_sha256": digest(raw),
+            "protocol": EVALUATION_PROTOCOL,
+        }
     root.mkdir(mode=0o700)
     (root / "runs").mkdir(mode=0o700)
     manifest = {
-        "schema": 1, "mode": "calibration", "trial_id": uuid4().hex, "profile": profile,
+        "schema": 2, "mode": "calibration", "trial_id": uuid4().hex, "profile": profile,
         "profile_sha256": digest(canonical(profile)),
         "authored_inputs": authored_inputs(),
+        "evaluations": evaluations,
         "assignments": [
             {"id": f"{task}-{arm}-{replica}", "arm": arm, "task": task, "repeat": replica}
             for task in tasks for replica in range(1, repetitions + 1) for arm in "ABC"
@@ -66,6 +85,8 @@ def register(root, profile, tasks, repetitions):
 
 def load_trial(root):
     trial = read_json(root / "trial.json")
+    if not isinstance(trial, dict) or trial.get("schema") != 2:
+        raise ValueError("register a trial with frozen evaluation criteria")
     validate_trial_profile(trial["profile"])
     if trial["mode"] != "calibration" or digest(canonical(trial["profile"])) != trial["profile_sha256"]:
         raise ValueError("trial profile identity mismatch")
@@ -77,6 +98,14 @@ def locate(trial, assignment):
         if item["id"] == assignment:
             return item
     raise ValueError("assignment was not registered")
+
+
+def evaluation_identity(trial, task):
+    evaluation = trial["evaluations"][task]
+    if evaluation["protocol"] != EVALUATION_PROTOCOL:
+        raise ValueError("unsupported frozen evaluation protocol")
+    return {"trial_id": trial["trial_id"], "profile_sha256": trial["profile_sha256"],
+            "evaluation": evaluation}
 
 
 class ReplayedModel:
@@ -112,9 +141,11 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
     root = Path(root).resolve(strict=True)
     trial = load_trial(root)
     item = locate(trial, assignment)
+    identity = evaluation_identity(trial, item["task"])
     profile = trial["profile"]
     controls, budget = profile["control"], profile["budget"]
-    if trial["authored_inputs"] != authored_inputs():
+    if (trial["authored_inputs"] != authored_inputs()
+            or identity["evaluation"]["task_sha256"] != digest(task_text(item["task"]))):
         raise ValueError("authored fixture, task or treatment changed after registration")
     directory = root / "runs" / assignment
     if directory.exists():
@@ -134,13 +165,15 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
 
     try:
         manifest = prepare(item["arm"], item["task"], directory, profile)
+        if manifest["task_sha256"] != identity["evaluation"]["task_sha256"]:
+            raise ValueError("prepared task does not match the frozen variant")
     except FileExistsError:
         raise
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         directory.mkdir(mode=0o700, exist_ok=True)
-        report = {**item, "outcome": outcome, "detail": str(exc), "checkpoints": checkpoints,
+        report = {**item, **identity, "outcome": outcome, "detail": str(exc), "checkpoints": checkpoints,
                   "wall_ns": elapsed(), "model_calls": 0, "tool_calls": 0, "retries": 0,
-                  "metered_tokens": 0, "unmetered_calls": 0, "profile_sha256": trial["profile_sha256"]}
+                  "metered_tokens": 0, "unmetered_calls": 0}
         publish(directory / "result.json", report)
         return report
 
@@ -157,8 +190,8 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
             # Retain started and completed operations even if the controller is interrupted.
             os.fsync(events.fileno())
 
-        def checkpoint(phase, declared):
-            checkpoints[phase] = seal(directory, phase, assignment, workspace, elapsed(),
+        def checkpoint(phase, declared, observed_ns):
+            checkpoints[phase] = seal(directory, phase, assignment, workspace, observed_ns,
                                       declared=declared)
             event("checkpoint", phase=phase, **checkpoints[phase])
 
@@ -183,6 +216,7 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
                 event("model_started", call=model_calls, **request)
                 try:
                     response = model.request(request)
+                    received_ns = elapsed()
                     call_usage = usage_count(response.get("usage"))
                 except KeyboardInterrupt:
                     unknown_usage += 1
@@ -199,11 +233,16 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
                 failed = response.get("failure")
                 event("model_failed" if failed else "model_completed", call=model_calls,
                       usage=response["usage"], reason=failed)
-                if not remaining() or usage >= budget["tokens"]:
+                if received_ns > budget["wall_seconds"] * 1_000_000_000 or usage > budget["tokens"]:
                     outcome = "budget_exhausted"
                     break
                 if response["usage"]["output_tokens"] > request["max_output_tokens"]:
                     raise ValueError("response exceeded the requested output ceiling")
+                if usage == budget["tokens"] and (
+                    failed or response["action"]["type"] not in {"submit", "finish"}
+                ):
+                    outcome = "budget_exhausted"
+                    break
                 if failed:
                     if not response.get("retryable") or retries >= controls["max_retries"]:
                         raise ValueError("calibration request failed")
@@ -214,17 +253,20 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
                 kind = action["type"]
                 if kind in {"submit", "finish"}:
                     if checkpoints["first"] is None:
-                        checkpoint("first", True)
+                        checkpoint("first", True, received_ns)
                     else:
                         event("first_already_sealed")
                     if kind == "finish":
-                        checkpoint("final", True)
+                        checkpoint("final", True, received_ns)
                         outcome = "completed"
                         break
                 elif kind == "stop":
                     outcome = "not_delivered"
                     break
                 elif kind == "tool":
+                    if not remaining():
+                        outcome = "budget_exhausted"
+                        break
                     tool = action["tool"]
                     argv = action["argv"]
                     if tool not in controls["tools"] or not isinstance(argv, list) or not argv or any(
@@ -250,16 +292,15 @@ def calibrate(root, assignment, responses, *, clock=monotonic_ns):
             if outcome == "budget_exhausted":
                 files_in(workspace)
                 if fingerprint(workspace) != manifest["start_sha256"] or checkpoints["first"]:
-                    checkpoint("final", False)
+                    checkpoint("final", False, elapsed())
         except (IsolationError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt) as exc:
             outcome = "infrastructure_error"
             detail = type(exc).__name__ if isinstance(exc, KeyboardInterrupt) else str(exc)
             event("run_interrupted", detail=detail)
-        report = {**item, "outcome": outcome, "detail": detail, "checkpoints": checkpoints,
+        report = {**item, **identity, "outcome": outcome, "detail": detail, "checkpoints": checkpoints,
                   "session": session, "setup_wall_ns": setup_ns, "wall_ns": elapsed(),
                   "metered_tokens": usage, "unmetered_calls": unknown_usage,
-                  "model_calls": model_calls, "tool_calls": tool_calls, "retries": retries,
-                  "profile_sha256": trial["profile_sha256"]}
+                  "model_calls": model_calls, "tool_calls": tool_calls, "retries": retries}
         publish(directory / "result.json", report)
         event("run_finished", outcome=outcome)
     return report

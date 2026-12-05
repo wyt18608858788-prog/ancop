@@ -108,10 +108,15 @@ user namespaces it loads Ubuntu's Bubblewrap-specific AppArmor profile,
 keeping the host-wide restriction enabled.
 
 The controller registers all requested task × A/B/C × repeat assignments
-before any execution. It freezes the profile, fixture, task text, contracts,
-adapter and engine pin. Each run has a unique session ID and a fresh
-workspace. Setup is timed separately from the budgeted run. Example
-**synthetic** profile and replay:
+before any execution. It freezes the profile, fixture, exact task variant
+text, contracts, adapter and engine pin. For each selected task, the
+evaluator supplies `<task>.json` in an evaluator-owned criteria directory
+outside the checkout. The manifest records the task and criterion SHA-256
+digests and evaluation protocol `depot-sealed-v2`. Every arm, repeat and
+checkpoint shares that task's evaluation identity. Only the digests and
+protocol identifier enter the operator manifest. Each run has a unique
+session ID and a fresh workspace. Setup is timed separately from the
+budgeted run. The following profile and replay are synthetic.
 
 ```json
 {
@@ -120,6 +125,7 @@ workspace. Setup is timed separately from the budgeted run. Example
   "sampling": {"seed": 42},
   "budget": {"wall_seconds": 30, "tokens": 1000, "tool_calls": 10},
   "grader_timeout_seconds": 10,
+  "case_timeout_seconds": 3,
   "control": {
     "tools": ["shell", "test"], "max_output_tokens": 20,
     "tool_wall_seconds": 3, "max_model_calls": 20, "max_retries": 1
@@ -135,9 +141,9 @@ workspace. Setup is timed separately from the budgeted run. Example
 ```
 
 ```sh
-python -B -m experiments.coding_study register /operator/trial --task stock-summary --repetitions 1 --profile /operator/profile.json
+python -B -m experiments.coding_study register /operator/trial --task stock-summary --repetitions 1 --profile /operator/profile.json --criteria-dir /evaluator
 python -B -m experiments.coding_study calibrate /operator/trial stock-summary-A-1 --responses /operator/replay.json
-python -B -m experiments.coding_study score /operator/trial stock-summary-A-1 --phase final --cases /evaluator/cases.json
+python -B -m experiments.coding_study score /operator/trial stock-summary-A-1 --phase final --cases /evaluator/stock-summary.json
 python -B -m experiments.coding_study summarize /operator/trial --phase final
 ```
 
@@ -152,9 +158,12 @@ Unknown usage is reported separately and stops further measured calls.
 
 The calibration controller checks wall, attempt, Token and tool limits
 before new work, passes a reduced per-request output ceiling, and adds
-input and output usage after each response. It stops after a reported
-overshoot. Input cost and provider billing for interrupted calls can be
-unknown at dispatch. The Token budget is a measured stop threshold.
+input and output usage after each response. A valid `submit` or `finish`
+received within the wall limit at exactly the Token threshold is sealed
+before the controller stops further model calls or tools. A response over
+the threshold is handled as a budget cutoff. Input cost and provider
+billing for interrupted calls can be unknown at dispatch. The Token budget
+is a measured stop threshold.
 Tool processes have a wall deadline and private PID namespace. A timed-out
 process tree is terminated before the controller considers a checkpoint.
 
@@ -167,7 +176,13 @@ without final delivery or an abnormal abort preserves the missing checkpoint.
 The seals contain the monotonic timestamp, phase, assignment, and actual
 files. Exclusive atomic publication keeps the first artifact in place.
 The evaluator verifies the seal digest against the controller's receipt
-before restoring it. Treat the operator and evaluator stores as trusted.
+before restoring it. It also rechecks the case file's raw-byte digest before
+running any cases. A criterion mismatch returns a grader error without
+reserving or replacing the checkpoint's score record. Aggregation rechecks
+the trial, variant, criterion, protocol, profile, phase and seal identities
+before counting a score. Records from trials registered before evaluation
+freezing are ineligible for this protocol. Treat the operator and evaluator
+stores as trusted.
 
 Bubblewrap gives tools a writable `/work` for one participant. The granted
 contract and engine files are read-only mounts. Candidate evaluation mounts
@@ -188,10 +203,17 @@ with either `value` or an `error` class name. A request can include a
 `snapshot` with `format` (`csv` or `json`) and string `data`. Decimal
 results travel as `{"decimal": "4.70"}`. Expectations stay in the scorer.
 
+The frozen profile gives every case its own execution limit. Its clock starts
+when the sandbox acknowledges candidate startup. A separate overall watchdog
+includes evaluator setup and scoring time after the criterion is accepted.
+A true per-case timeout counts as an observed candidate failure. The overall
+watchdog yields `grader_incomplete`, and a sandbox startup failure yields
+`infrastructure_error`. Both contribute to the missing-observation bound.
+
 Both `score` and the trusted public `grade` rehearsal emit JSON. Exit 0 is
 correct. Exit 1 is an observed feature or regression failure. Exit 2 covers
-budget exhaustion without a checkpoint, non-delivery, and infrastructure or
-grader errors. The JSON verdict distinguishes these cases. Missing/corrupt
+budget exhaustion without a checkpoint, non-delivery, infrastructure
+failure, grader errors, and incomplete grading. Missing or corrupt
 run metadata is infrastructure failure. Missing or invalid judge inputs
 are grader failures. Use the shipped `rehearsal_judge.py` only for trusted
 public fixture rehearsal. For the formal trial, an independent evaluator
@@ -208,26 +230,34 @@ Their execution, usage, and entitlement for this trial need a live check.
 [Codex App Server](https://learn.chatgpt.com/docs/app-server)
 
 `codex exec` supports explicit model and configuration overrides,
-ephemeral sessions and JSONL item, turn and error events. The documented
-`turn.completed` usage arrives after the turn. This inspection did not
-establish pre-request Token admission, complete failed-request usage, or a
-pre-dispatch cap for all built-in tools. No live adapter is enabled. The
-shortest trial path keeps Codex as the coding agent and uses one approved
-budget policy across A/B/C. A defensible fallback is a fixed external wall
-deadline and a cap on outer turns, with measured Token and tool usage as
-outcomes and unknown usage explicitly retained. If per-request limits are
-required, verify a credential-holding provider gateway that can gate calls,
-set output caps, and reconcile attempted and cancelled requests.
+ephemeral sessions and JSONL events. `turn.completed` reports completed-turn
+usage. The existing CLI's App Server also documents streamed usage events
+and `turn/interrupt` over stdio. Keep Codex as the coding agent and record
+the interface actually used, the received usage, observed tool events,
+interrupted turns and any missing usage. Token and tool counts are
+observations for the planned live calibration.
 [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
+· [Codex App Server](https://learn.chatgpt.com/docs/app-server)
 
-Before a first live run, authorize the selected model and provider route,
-freeze the identical agent configuration, toolset, isolation and budget
-policy, pre-register private variants and evaluator cases, and run a small
-authorized interface check. That check must verify actual configuration,
-usage including retries and interruptions, cancellation, safe credential
-routing and isolation for the real agent. The mock controller and candidate
-worker exercise the offline path. They do not establish live agent
-isolation or provider enforcement.
+After independent acceptance, run one calibration each for A, B and C on
+the same model and reasoning configuration, followed by one bounded
+cancellation check. Each arm gets a fresh session, an externally enforced
+300-second wall deadline and at most two outer interaction turns. Record
+when the first turn starts, any explicit deliveries, and the observed stop
+time. Request cancellation at the deadline and verify the interrupted
+terminal event and cessation of descendant tool processes. Terminate the
+isolated worker if cooperative cancellation fails. Report missing usage
+or uncertain provider cancellation separately from local termination.
+
+Use the existing authorized Codex login in the trusted agent host. Keep
+the login store and provider credentials outside the candidate's tool
+mount and environment. Verify that the live agent and its tools can access
+only the assigned study workspace and approved runtime resources, with
+evaluator files and sibling runs outside that boundary. An independent
+evaluator must freeze unpublished task variants and criterion digests
+before the formal comparison. The offline sandbox checks establish the
+candidate worker boundary. The live authentication, tool visibility,
+metering and cancellation paths still need the authorized interface check.
 
 ## Record and analyze resources
 

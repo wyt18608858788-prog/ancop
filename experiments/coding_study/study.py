@@ -28,6 +28,45 @@ def canonical(data):
     return json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
 
 
+def task_text(task):
+    return (TASKS[task] + COMMON).encode("utf-8")
+
+
+def validate_cases(data):
+    if not isinstance(data, dict):
+        raise ValueError("expected a cases object")
+    ids = set()
+    for kind in ("feature", "regression"):
+        if not isinstance(data.get(kind), list) or not data[kind]:
+            raise ValueError(f"expected nonempty {kind} cases")
+        for case in data[kind]:
+            name, request, expected = case["id"], case["request"], case["expected"]
+            if not isinstance(name, str) or not name or name in ids:
+                raise ValueError("case IDs must be distinct nonempty strings")
+            ids.add(name)
+            if set(request) - {"operation", "args", "snapshot"}:
+                raise ValueError("unsupported field in candidate request")
+            operation = request["operation"]
+            if not isinstance(operation, str) or not operation.isidentifier() or operation.startswith("_"):
+                raise ValueError("invalid service operation")
+            if not isinstance(request["args"], list):
+                raise ValueError("arguments must be an array")
+            if "snapshot" in request:
+                snapshot = request["snapshot"]
+                if (set(snapshot) != {"format", "data"}
+                        or snapshot["format"] not in {"csv", "json"}
+                        or not isinstance(snapshot["data"], str)):
+                    raise ValueError("invalid input snapshot")
+            if len(canonical(request)) > 65536:
+                raise ValueError("case request is too large")
+            if not isinstance(expected, dict) or list(expected) not in (["value"], ["error"]):
+                raise ValueError("each case expects either a value or an exception category")
+            if "error" in expected and not (
+                isinstance(expected["error"], str) and expected["error"].isidentifier()
+            ):
+                raise ValueError("invalid expected exception category")
+
+
 def fingerprint(path):
     files = {}
     for item in sorted(path.rglob("*")):
@@ -76,7 +115,7 @@ def prepare(arm, task, destination, profile):
     license_text = subprocess.check_output(["git", "show", f"{ENGINE}:LICENSE"], cwd=REPOSITORY)
     (workspace / "LICENSE").write_bytes(license_text)
     common_digest = fingerprint(workspace)
-    task_bytes = (TASKS[task] + COMMON).encode("utf-8")
+    task_bytes = task_text(task)
     (workspace / "TASK.md").write_bytes(task_bytes)
     contract_digest = None
     if arm in ("B", "C"):

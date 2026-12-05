@@ -33,24 +33,32 @@ BOOTSTRAP = (
 )
 
 
-def observe(process, deadline):
+def observe(process, deadline, marker, case_timeout_ns=None):
     """Read the startup acknowledgement from a pipe the child cannot rewind."""
     stderr = bytearray()
+    expiration = "watchdog" if case_timeout_ns is not None else "timeout"
     with selectors.DefaultSelector() as selector:
         selector.register(process.stderr, selectors.EVENT_READ)
         while True:
             remaining = (deadline - monotonic_ns()) / 1e9
             if remaining <= 0 or not selector.select(remaining):
-                return "timeout", bytes(stderr)
+                return expiration, bytes(stderr)
             block = os.read(process.stderr.fileno(), 65536)
             if not block:
                 break
             stderr.extend(block[:max(0, 65536 - len(stderr))])
+            if case_timeout_ns is not None:
+                acknowledgement, separator, _ = stderr.partition(b"\n")
+                if separator and acknowledgement == marker:
+                    case_deadline = monotonic_ns() + case_timeout_ns
+                    if case_deadline < deadline:
+                        deadline, expiration = case_deadline, "timeout"
+                    case_timeout_ns = None
     remaining = max(0, (deadline - monotonic_ns()) / 1e9)
     try:
         process.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
-        return "timeout", bytes(stderr)
+        return expiration, bytes(stderr)
     return "exited", bytes(stderr)
 
 
@@ -63,7 +71,7 @@ class Sandbox:
         self.scratch = Path(scratch).resolve(strict=True)
 
     def run(self, workspace, argv, timeout, *, readonly=False, locked=(), entry=None,
-            payload=b""):
+            payload=b"", watchdog_ns=None):
         workspace = Path(workspace).resolve(strict=True)
         if self.scratch.is_relative_to(workspace):
             raise IsolationError("capture directory must be outside the mounted workspace")
@@ -99,6 +107,9 @@ class Sandbox:
                 command.extend(("--ro-bind", str(Path(entry).resolve(strict=True)), "/runner.py"))
             marker = token_hex(16)
             started = monotonic_ns()
+            timeout_ns = int(timeout * 1e9)
+            if watchdog_ns is not None and started >= watchdog_ns:
+                return ToolResult("watchdog", -1, b"", b"", 0)
             process = subprocess.Popen(
                 [*command, "--", "/usr/bin/python3", "-I", "-B", "-c", BOOTSTRAP, marker, *argv],
                 stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
@@ -106,7 +117,10 @@ class Sandbox:
                 env={"PATH": "/usr/bin", "LC_ALL": "C.UTF-8"}, cwd="/",
             )
             try:
-                status, stderr = observe(process, started + int(timeout * 1e9))
+                if watchdog_ns is None:
+                    status, stderr = observe(process, started + timeout_ns, marker.encode())
+                else:
+                    status, stderr = observe(process, watchdog_ns, marker.encode(), timeout_ns)
             finally:
                 if process.poll() is None:
                     try:
@@ -117,7 +131,9 @@ class Sandbox:
                 process.stderr.close()
             acknowledgement, separator, diagnostics = stderr.partition(b"\n")
             if not separator or acknowledgement != marker.encode():
-                raise IsolationError(stderr.decode(errors="replace") or "sandbox never started")
+                if status != "watchdog":
+                    raise IsolationError(stderr.decode(errors="replace") or "sandbox never started")
+                diagnostics = stderr
             stdout.seek(0)
             return ToolResult(status, process.returncode, stdout.read(), diagnostics,
                               monotonic_ns() - started)

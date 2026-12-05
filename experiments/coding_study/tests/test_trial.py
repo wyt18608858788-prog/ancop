@@ -18,7 +18,7 @@ from experiments.coding_study.sandbox import IsolationError, Sandbox
 PROFILE = {
     "model": "synthetic-calibration", "reasoning": {"effort": "fixed"},
     "sampling": {"seed": 42}, "budget": {"wall_seconds": 30, "tokens": 1000, "tool_calls": 10},
-    "grader_timeout_seconds": 10,
+    "grader_timeout_seconds": 10, "case_timeout_seconds": 3,
     "control": {"tools": ["shell", "test"], "max_output_tokens": 20,
                 "tool_wall_seconds": 3, "max_model_calls": 20, "max_retries": 1},
 }
@@ -33,6 +33,16 @@ def answer(kind, *, tool_args=None, units=3):
 
 def events(directory):
     return [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
+
+
+def cases_for(operation="available_units", value=7):
+    return {
+        "feature": [{"id": "feature", "request": {"operation": operation, "args": ["North", "Bolt"]},
+                     "expected": {"value": value}}],
+        "regression": [{"id": "availability", "request": {"operation": "available_units",
+                                                         "args": ["North", "Bolt"]},
+                        "expected": {"value": 7}}],
+    }
 
 
 class InitializationTests(unittest.TestCase):
@@ -71,9 +81,14 @@ class IsolationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
-    def trial(self, name, profile=PROFILE):
+    def trial(self, name, profile=PROFILE, *, cases=None, repetitions=1):
         self.trial_root = self.root / name
-        return controller.register(self.trial_root, profile, ["stock-summary"], 1)
+        criteria_dir = self.root / f"{name}-criteria"
+        criteria_dir.mkdir()
+        self.criteria = criteria_dir / "stock-summary.json"
+        self.criteria.write_text(json.dumps(cases_for() if cases is None else cases), encoding="utf-8")
+        return controller.register(self.trial_root, profile, ["stock-summary"], repetitions,
+                                   criteria_dir=criteria_dir)
 
     def run_arm(self, arm, replies):
         run_id = f"stock-summary-{arm}-1"
@@ -190,8 +205,8 @@ Path('answer.txt').write_text('final')
         self.assertFalse(capped["checkpoints"]["final"]["declared"])
 
     def test_scoring_boundary_and_attested_receipt(self):
-        self.trial("scoring")
-        operator_file = self.root / "expected.json"
+        self.trial("scoring", cases=cases_for("calibration", True))
+        operator_file = self.criteria
         trial_run = self.trial_root / "runs" / "stock-summary-A-1"
         protected = [operator_file, trial_run / "grade-final.json", trial_run / "final.json"]
         function = f"""
@@ -219,27 +234,18 @@ def calibration(catalog, depot, part):
         return 'modified checkpoint'
     return os.getuid() == 65534 and os.getenv('OPENAI_API_KEY') is None
 """
-        script = "from pathlib import Path; p=Path('depot/service.py'); p.write_text(p.read_text()+" + repr(function) + ")"
-        report = self.run_arm("A", [answer("tool", tool_args=script), answer("finish")])
+        broken = "\ndef available_units(catalog, depot, part):\n    return True\n"
+        script = "from pathlib import Path; p=Path('depot/service.py'); p.write_text(p.read_text()+" + repr(function + broken) + ")"
+        repair = "from pathlib import Path; p=Path('depot/service.py'); p.write_text(p.read_text().removesuffix(" + repr(broken) + "))"
+        report = self.run_arm("A", [answer("tool", tool_args=script), answer("submit"),
+                                    answer("tool", tool_args=repair), answer("finish")])
         self.assertEqual(report["outcome"], "completed", report)
-        values = {
-            "feature": [{"id": "isolation", "request": {"operation": "calibration",
-                                                       "args": ["North", "Bolt"]},
-                         "expected": {"value": True}}],
-            "regression": [{"id": "availability", "request": {"operation": "available_units",
-                                                             "args": ["North", "Bolt"]},
-                            "expected": {"value": 7}}],
-        }
-        operator_file.write_text(json.dumps(values), encoding="utf-8")
         saved = operator_file.read_bytes()
         with patch.dict(os.environ, {"OPENAI_API_KEY": "dummy-operator-value"}):
             score = assessment.score(self.trial_root, report["id"], "final", operator_file)
         self.assertEqual(score["verdict"], "correct", score)
         self.assertEqual(score["submission_sha256"], report["checkpoints"]["final"]["sha256"])
         self.assertEqual(saved, operator_file.read_bytes())
-        wrong = copy.deepcopy(values)
-        wrong["regression"][0]["expected"]["value"] = True
-        operator_file.write_text(json.dumps(wrong), encoding="utf-8")
         self.assertEqual(assessment.score(self.trial_root, report["id"], "first", operator_file)["verdict"],
                          "regression_failure")
         self.assertEqual(assessment.summarize(self.trial_root, "final")["A"]["lower_numerator"], 1)
@@ -252,6 +258,95 @@ def calibration(catalog, depot, part):
         tampered = assessment.score(self.trial_root, b["id"], "final", operator_file)
         self.assertEqual(tampered["verdict"], "infrastructure_error")
         self.assertIn("digest mismatch", tampered["error"])
+
+    def test_frozen_criterion_is_shared_and_unmatched_scores_are_excluded(self):
+        trial = self.trial("identity", repetitions=2)
+        frozen = trial["evaluations"]["stock-summary"]
+        self.assertNotIn("expected", (self.trial_root / "trial.json").read_text())
+        wrong = self.root / "wrong-criterion.json"
+        wrong.write_text(json.dumps(cases_for(value=True)), encoding="utf-8")
+        for item in trial["assignments"]:
+            run_id = item["id"]
+            controller.calibrate(self.trial_root, run_id, [answer("finish")])
+            for phase in ("first", "final"):
+                ledger = self.trial_root / "runs" / run_id / f"grade-{phase}.json"
+                rejected = assessment.score(self.trial_root, run_id, phase, wrong)
+                self.assertEqual(rejected["verdict"], "grader_error", rejected)
+                self.assertFalse(ledger.exists())
+                result = assessment.score(self.trial_root, run_id, phase, self.criteria)
+                self.assertEqual(result["verdict"], "correct", result)
+                self.assertEqual(result["evaluation"], frozen)
+        ledger = self.trial_root / "runs" / "stock-summary-A-1" / "grade-final.json"
+        original = ledger.read_bytes()
+        rejected = assessment.score(self.trial_root, "stock-summary-A-1", "final", wrong)
+        self.assertEqual(rejected["verdict"], "grader_error")
+        self.assertEqual(ledger.read_bytes(), original)
+        self.assertEqual(assessment.summarize(self.trial_root, "final")["A"]["lower_numerator"], 2)
+        ledger.chmod(0o600)
+        for field in ("cases_sha256", "task_sha256", "protocol", "grader_sha256"):
+            with self.subTest(field=field):
+                mismatched = json.loads(original)
+                identity = mismatched if field == "grader_sha256" else mismatched["evaluation"]
+                identity[field] = "different"
+                ledger.write_bytes(study.canonical(mismatched))
+                a = assessment.summarize(self.trial_root, "final")["A"]
+                self.assertEqual((a["lower_numerator"], a["upper_numerator"], a["denominator"]),
+                                 (1, 2, 2))
+                self.assertEqual(a["scores"], {"unmeasured": 1, "correct": 1})
+        ledger.write_bytes(original)
+
+    def test_candidate_limit_and_evaluator_watchdog_have_distinct_outcomes(self):
+        slow = "\ndef slow(catalog, depot, part):\n    import time\n    time.sleep(5)\n    return 7\n"
+        edit = "from pathlib import Path; p=Path('depot/service.py'); p.write_text(p.read_text()+" + repr(slow) + ")"
+        for name, case_limit, overall, expected in (
+            ("candidate-limit", 1, 8, "functional_error"),
+            ("evaluator-limit", 4, 1, "grader_incomplete"),
+        ):
+            with self.subTest(name=name):
+                profile = {**PROFILE, "case_timeout_seconds": case_limit, "grader_timeout_seconds": overall}
+                self.trial(name, profile, cases=cases_for("slow"))
+                report = self.run_arm("A", [answer("tool", tool_args=edit), answer("finish")])
+                result = assessment.score(self.trial_root, report["id"], "final", self.criteria)
+                self.assertEqual(result["verdict"], expected, result)
+                if expected == "functional_error":
+                    self.assertEqual(result["feature"]["failures"], ["feature: candidate timeout"])
+                    self.assertTrue(result["regression"]["passed"])
+                else:
+                    self.assertIsNone(result["feature"])
+                    self.assertIsNone(result["regression"])
+                a = assessment.summarize(self.trial_root, "final")["A"]
+                self.assertEqual(a["missing"], int(expected == "grader_incomplete"))
+                with patch.dict(os.environ, {"ANCOP_BWRAP": "/usr/bin/false"}):
+                    failed_start = assessment.score(self.trial_root, report["id"], "first", self.criteria)
+                self.assertEqual(failed_start["verdict"], "infrastructure_error", failed_start)
+
+    def test_token_boundary_preserves_declared_deliveries(self):
+        profile = {**PROFILE, "budget": {**PROFILE["budget"], "tokens": 10}}
+        self.trial("token-threshold", profile, repetitions=2)
+        for repeat, action in ((1, "submit"), (2, "finish")):
+            for arm, total in (("A", 9), ("B", 10), ("C", 11)):
+                with self.subTest(action=action, total=total):
+                    run_id = f"stock-summary-{arm}-{repeat}"
+                    next_call = {"usage": {"input_tokens": 0, "output_tokens": 0},
+                                 "action": {"type": "finish"}}
+                    report = controller.calibrate(
+                        self.trial_root, run_id, [answer(action, units=total - 2), next_call])
+                    first, final = (report["checkpoints"][phase] for phase in ("first", "final"))
+                    self.assertEqual(report["metered_tokens"], total)
+                    self.assertEqual(report["tool_calls"], 0)
+                    self.assertEqual(report["model_calls"], 2 if total == 9 and action == "submit" else 1)
+                    if total > 10:
+                        self.assertEqual(report["outcome"], "budget_exhausted")
+                        self.assertIsNone(first)
+                        self.assertIsNone(final)
+                    elif total == 10 and action == "submit":
+                        self.assertEqual(report["outcome"], "budget_exhausted")
+                        self.assertTrue(first["declared"])
+                        self.assertFalse(final["declared"])
+                    else:
+                        self.assertEqual(report["outcome"], "completed")
+                        self.assertTrue(first["declared"])
+                        self.assertTrue(final["declared"])
 
     def test_timeout_reaps_detached_candidate_descendant(self):
         workspace = self.root / "worker"
