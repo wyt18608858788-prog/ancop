@@ -6,6 +6,7 @@ from decimal import Context, Decimal, Inexact, localcontext
 from importlib.resources import files
 
 from .core import Host, Implementation, Value
+from .evidence import FieldProjection
 from .syntax import parse
 
 
@@ -115,4 +116,4 @@ def demo(*, fault=None):
                                   deterministic=contract.effect == "pure")
             implementations[impl.id] = impl
     return Host(catalogs, implementations, SOURCE_ORIGINS,
-                {"finance.format": ("checked", report_preserves_surplus)})
+                {"finance.format": FieldProjection("checked", "surplus", report_preserves_surplus)})

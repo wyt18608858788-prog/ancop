@@ -1,9 +1,9 @@
 """Preflight and execute canonical plans with assertion-scoped evidence."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 
 from .checker import check_plan
-from .evidence import Evidence, Lineage, assess_independence
+from .evidence import Evidence, EvidenceTarget, FieldProjection, Lineage, assess_independence
 from .ir import atom, slot
 from .semantics import RuntimeErrorANCL, Value
 
@@ -14,12 +14,15 @@ class Execution:
     verification: str
     trace: tuple[dict, ...]
     evidence: tuple[Evidence, ...]
+    value_provenance: Lineage
+    whole_verification: str
+    verification_scope: str
 
 
 @dataclass(frozen=True)
 class Record:
     value: Value
-    lineage: Lineage
+    value_provenance: Lineage
     observation: bool = False
     assertions: tuple[Evidence, ...] = ()
 
@@ -69,10 +72,41 @@ def preconditions(step, inputs, parameters):
     return checks
 
 
+def applicable_assertions(record, source):
+    return tuple(item for item in record.assertions if item.applies_to is not None
+                 and item.applies_to.record == source and item.applies_to.value == record.value)
+
+
+def project_assertions(step, impl, inputs, value, projection, bindings):
+    if projection is None or step.contract.effect != "pure" or not isinstance(value.payload, str):
+        return (), ()
+    if not isinstance(projection, FieldProjection):
+        port, validator = projection
+        projection = FieldProjection(port, None, validator)
+    port = projection.port
+    if port not in inputs:
+        return (), ()
+    source = inputs[port]
+    target = EvidenceTarget(step.id, value, "field", projection.field)
+    try:
+        confirmed = source.value.attrs == value.attrs and projection.validate(source.value, value) is True
+    except (TypeError, ValueError, ArithmeticError):
+        confirmed = False
+    check = Evidence("projection", step.id, f"host projection {impl.id}/{port}", (bindings[port],),
+                     "PASSED" if confirmed else "UNVERIFIED", scope=value.attrs,
+                     limitations=("checked field only",), asserted_value=source.value,
+                     applies_to=target if confirmed else None)
+    if not confirmed:
+        return (), (check,)
+    inherited = tuple(item.transfer(target) for item in applicable_assertions(source, bindings[port])
+                      if item.applies_to.boundary == "whole")
+    return inherited, (check,)
+
+
 def evaluate_assertions(step, impl, inputs, value, lineage, projection):
     bindings = {edge.port: edge.source for edge in step.inputs}
     copies = set()
-    checks, reconciliations = [], []
+    checks, assertions = [], []
     for condition in step.contract.verifies:
         port = condition.args[1]
         reference = inputs[port]
@@ -84,9 +118,10 @@ def evaluate_assertions(step, impl, inputs, value, lineage, projection):
                                    scope=value.attrs, limitations=("value preservation only",)))
 
     anchor = next(iter(copies)) if step.contract.effect == "pure" and len(copies) == 1 else None
-    # Checked equality supplies provenance for the asserted value. Execution
-    # dependence on every input is still retained in the trace.
-    support = inputs[anchor].lineage if anchor is not None else lineage
+    # An exact-copy check can supply a local comparison subject. The output
+    # still retains the full dependency provenance for downstream checks.
+    support = inputs[anchor].value_provenance if anchor is not None else lineage
+    whole = EvidenceTarget(step.id, value)
     for condition in step.contract.verifies:
         if condition.operation != "equal":
             continue
@@ -96,35 +131,26 @@ def evaluate_assertions(step, impl, inputs, value, lineage, projection):
             reason = "no distinct checked primary value anchor"
             dependencies = (step.id, *bindings.values())
         else:
-            reason = assess_independence(support, reference.lineage, direct=reference.observation)
+            reason = assess_independence(support, reference.value_provenance, direct=reference.observation)
             dependencies = (step.id, bindings[anchor], bindings[port])
         limitations = (reason,) if reason else ("independent equality under registered host lineage",)
-        reconciliations.append(Evidence(
+        assertions.append(Evidence(
             "reconciliation", step.id, str(condition), dependencies, "UNVERIFIED" if reason else "VERIFIED",
-            value.attrs, value.payload if isinstance(value.payload, Decimal) else None,
-            support, reference.lineage, limitations
+            scope=value.attrs, amount=value.payload if isinstance(value.payload, Decimal) else None,
+            primary=support, reference=reference.value_provenance, limitations=limitations,
+            asserted_value=value, applies_to=whole
         ))
 
-    if reconciliations:
-        return support, tuple(reconciliations), checks
     if anchor is not None:
-        inherited = tuple(replace(item, projected_to=step.id) for item in inputs[anchor].assertions)
-        return support, inherited, checks
-    if step.contract.effect == "pure" and projection is not None:
-        port, validator = projection
-        if port in inputs and isinstance(inputs[port].value.payload, Decimal) and isinstance(value.payload, str):
-            try:
-                confirmed = validator(inputs[port].value, value) is True
-            except (TypeError, ValueError, ArithmeticError):
-                confirmed = False
-            checks.append(Evidence("projection", step.id, f"host projection {impl.id}/{port}", (bindings[port],),
-                                   "PASSED" if confirmed else "UNVERIFIED", value.attrs,
-                                   limitations=("numeric field and scope only",)))
-            if confirmed:
-                inherited = tuple(replace(item, projected_to=step.id) for item in inputs[port].assertions
-                                  if item.amount == inputs[port].value.payload and item.scope == value.attrs)
-                return inputs[port].lineage, inherited, checks
-    return lineage, (), checks
+        for item in applicable_assertions(inputs[anchor], bindings[anchor]):
+            target = EvidenceTarget(step.id, value, item.applies_to.boundary, item.applies_to.field)
+            assertions.append(item.transfer(target))
+    projected, projection_checks = project_assertions(step, impl, inputs, value, projection, bindings)
+    return (*assertions, *projected), (*checks, *projection_checks)
+
+
+def verification_status(assertions):
+    return "VERIFIED" if assertions and all(item.conclusion == "VERIFIED" for item in assertions) else "UNVERIFIED"
 
 
 def execute(plan, host, grants, *, facts=None, replacements=None):
@@ -178,7 +204,7 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
             raise RuntimeErrorANCL(f"{cap.name}: implementation {impl.id} failed: {error}") from error
         match_value(value, step.output, types, unknowns, f"{cap.name} output")
         checks.extend(checked_value(step.id, step.id, value))
-        parents = [record.lineage for record in inputs.values()]
+        parents = [record.value_provenance for record in inputs.values()]
         own_observation = cap.effect == "read"
         if own_observation:
             parents.append(Lineage.observation(impl.source, origins))
@@ -187,19 +213,24 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
                                tuple(edge.source for edge in step.inputs),
                                "CONFIRMED" if lineage.complete and lineage.roots else "UNVERIFIED",
                                primary=lineage, limitations=("trusted synthetic origin registry",)))
-        support, assertions, verification_checks = evaluate_assertions(
+        assertions, verification_checks = evaluate_assertions(
             step, impl, inputs, value, lineage, projections.get(impl.id))
         checks.extend(verification_checks)
-        records[step.id] = Record(value, support, own_observation, assertions)
+        records[step.id] = Record(value, lineage, own_observation, assertions)
         trace.append({"step": step.id, "contract": f"{cap.name}@{cap.version}",
                       "implementation": impl.id, "sources": sorted(lineage.labels),
                       "inputs": tuple(edge.source for edge in step.inputs),
+                      "value_provenance": lineage,
                       "verification_checks": [item.conclusion for item in assertions],
                       "evidence": (*checks, *assertions)})
 
     result = records[plan.result]
     match_value(result.value, plan.goal.output, types, unknowns, "goal output")
     evidence.extend(checked_value(plan.goal.name, plan.result, result.value))
-    evidence.extend(result.assertions)
-    verified = bool(result.assertions) and all(item.conclusion == "VERIFIED" for item in result.assertions)
-    return Execution(result.value, "VERIFIED" if verified else "UNVERIFIED", tuple(trace), tuple(evidence))
+    assertions = applicable_assertions(result, plan.result)
+    evidence.extend(assertions)
+    whole = tuple(item for item in assertions if item.applies_to.boundary == "whole")
+    fields = tuple(item for item in assertions if item.applies_to.boundary == "field")
+    scope = "whole" if whole else "fields" if fields else "none"
+    return Execution(result.value, verification_status(whole or fields), tuple(trace), tuple(evidence),
+                     result.value_provenance, verification_status(whole), scope)

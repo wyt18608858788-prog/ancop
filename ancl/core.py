@@ -83,6 +83,9 @@ class PlanningResult:
     visits: int
     memo_hits: int
     diagnostics: tuple[str, ...]
+    support_requests: int = 0
+    support_probes: int = 0
+    support_preparations: int = 0
 
 
 class PlanningError(CompileError):
@@ -149,6 +152,13 @@ def closed_types(facts, producers):
     return frozenset(open_names)
 
 
+def constrain_parameters(contract, parameters, env):
+    for condition in contract.requires:
+        if condition.operation == "==":
+            left, right = (parameters[a[1:]] if a.startswith("$") else a for a in condition.args)
+            unify(left, right, env)
+
+
 class Search:
     def __init__(self, registry, goal, grants, limits):
         self.goal, self.limits = goal, limits
@@ -157,11 +167,16 @@ class Search:
         self.cutoff = False
         self.diagnostics = {}
         self.memo = {}
-        self.facts = sorted(
+        self.support_requests = self.support_probes = self.support_preparations = 0
+        self.support_index, self.support_bounds = {}, {}
+        facts = sorted(
             ((p.name, TermType(p.type.name, tuple(self.fresh() if a == "?" else a for a in p.type.attrs)))
              for p in goal.givens),
             key=lambda entry: (sum(isinstance(a, Var) for a in entry[1].attrs), entry[0]),
         )
+        self.facts = {}
+        for name, actual in facts:
+            self.facts.setdefault(actual.name, []).append((name, actual))
         self.producers = {}
         for name, candidates in registry.producers.items():
             for candidate in candidates:
@@ -174,8 +189,8 @@ class Search:
                     self.note(f"{cap.name}@{cap.version}: {error}")
                 else:
                     self.producers.setdefault(name, []).append(candidate)
-        self.heights = nominal_heights(self.facts, self.producers)
-        self.open_names = closed_types(self.facts, self.producers)
+        self.heights = nominal_heights(facts, self.producers)
+        self.open_names = closed_types(facts, self.producers)
 
     def fresh(self):
         return Var(next(self.ids))
@@ -188,6 +203,76 @@ class Search:
         if self.visits >= self.limits.max_visits:
             raise SearchLimit(f"search limit: {self.limits.max_visits} visits")
         self.visits += 1
+
+    def outcome(self, status, plan=None, diagnostics=()):
+        return PlanningResult(status, plan, self.visits, self.memo_hits, diagnostics,
+                              self.support_requests, self.support_probes, self.support_preparations)
+
+    def support_signatures(self, name):
+        """Over-approximate possible producers with fresh, caller-independent terms."""
+        signatures = []
+        for _, fact in self.facts.get(name, ()):
+            self.tick()
+            self.support_preparations += 1
+            attrs = tuple(Var(-i - 1) if isinstance(a, Var) else a for i, a in enumerate(fact.attrs))
+            signatures.append((0, TermType(name, attrs)))
+        for candidate in self.producers.get(name, ()):
+            self.tick()
+            self.support_preparations += 1
+            cap = candidate.contract
+            input_names = [p.type.name for p in cap.inputs]
+            if any(kind not in self.heights for kind in input_names):
+                continue
+            parameters = {key: Var(-i - 1) for i, key in enumerate(cap.parameters)}
+            env = {}
+            try:
+                constrain_parameters(cap, parameters, env)
+            except CompileError:
+                continue
+            output = instantiate(cap.output.type, parameters)
+            attrs = tuple(resolve(a, env) for a in output.attrs)
+            height = 1 + max((self.heights[kind] for kind in input_names), default=0)
+            signatures.append((height, TermType(name, attrs)))
+        return tuple(sorted(signatures, key=lambda entry: entry[0]))
+
+    def support_height(self, port, env):
+        """Return a relaxed height lower bound, or None for a proved conflict."""
+        self.support_requests += 1
+        aliases = {}
+        resolved = (resolve(a, env) for a in port.attrs)
+        attrs = tuple(aliases.setdefault(a, Var(len(aliases))) if isinstance(a, Var) else a
+                      for a in resolved)
+        target = TermType(port.name, attrs)
+        if target not in self.support_bounds:
+            if port.name not in self.support_index:
+                self.support_index[port.name] = self.support_signatures(port.name)
+            bound = None
+            for height, available in self.support_index[port.name]:
+                self.tick()
+                self.support_probes += 1
+                try:
+                    unify_types(target, available, {})
+                except CompileError:
+                    continue
+                bound = height
+                break
+            self.support_bounds[target] = bound
+        return self.support_bounds[target]
+
+    def supports_remaining(self, ports, env, depth):
+        cutoff = False
+        for port in ports:
+            if not port.attrs:
+                continue
+            height = self.support_height(port, env)
+            if height is None:
+                attrs = tuple(resolve(a, env) for a in port.attrs)
+                self.note(f"no producer with compatible attributes for {port.name}{attrs}")
+                return False
+            cutoff |= height > depth
+        if cutoff:
+            self.cutoff = True
+        return not cutoff
 
     def match(self, target, env, depth):
         self.tick()
@@ -206,9 +291,7 @@ class Search:
             yield choice, env
 
     def expand(self, target, env, depth):
-        for name, actual in self.facts:
-            if actual.name != target.name:
-                continue
+        for name, actual in self.facts.get(target.name, ()):
             self.tick()
             try:
                 updated = unify_types(target, actual, env)
@@ -223,10 +306,7 @@ class Search:
             actual = instantiate(cap.output.type, parameters)
             try:
                 updated = unify_types(target, actual, env)
-                for condition in cap.requires:
-                    if condition.operation == "==":
-                        left, right = (parameters[a[1:]] if a.startswith("$") else a for a in condition.args)
-                        unify(left, right, updated)
+                constrain_parameters(cap, parameters, updated)
             except CompileError as error:
                 self.note(f"{cap.name}@{cap.version}: {error}")
                 continue
@@ -241,12 +321,15 @@ class Search:
                 yield Choice(target, actual, candidate, parameters, children), completed
         self.note(f"no producer for {target.name}{target.attrs}")
 
-    def dependencies(self, ports, offset, env, depth):
+    def dependencies(self, ports, offset, env, depth, *, check_support=True):
         if offset == len(ports):
             yield (), env
             return
+        if check_support and not self.supports_remaining(ports[offset:], env, depth):
+            return
         for child, updated in self.match(ports[offset], env, depth):
-            for rest, completed in self.dependencies(ports, offset + 1, updated, depth):
+            for rest, completed in self.dependencies(ports, offset + 1, updated, depth,
+                                                     check_support=updated != env):
                 yield (child, *rest), completed
 
     def executable(self, node, env, checked):
@@ -330,9 +413,8 @@ def solve_goal(program: Program, host: Host, grants: frozenset[str], goal_name=N
     search = Search(registry, goal, grants, limits)
     start_depth = search.heights.get(goal.output.name)
     if start_depth is None:
-        return PlanningResult("UNSAT", None, search.visits, search.memo_hits,
-                              (f"dependency cycle or no producer reachable for {goal.output}",
-                               *search.diagnostics))
+        return search.outcome("UNSAT", diagnostics=(f"dependency cycle or no producer reachable for {goal.output}",
+                                                   *search.diagnostics))
     target = instantiate(goal.output, {})
     size_cutoff = None
     try:
@@ -351,9 +433,9 @@ def solve_goal(program: Program, host: Host, grants: frozenset[str], goal_name=N
                     continue
                 from .checker import check_plan
                 check_plan(plan, host, grants, program=program, goal_name=goal.name)
-                return PlanningResult("SAT", plan, search.visits, search.memo_hits, ())
+                return search.outcome("SAT", plan)
             if not search.cutoff and size_cutoff is None:
-                return PlanningResult("UNSAT", None, search.visits, search.memo_hits, tuple(search.diagnostics))
+                return search.outcome("UNSAT", diagnostics=tuple(search.diagnostics))
             if not search.cutoff:
                 break
     except (SearchLimit, RecursionError) as error:
@@ -364,7 +446,7 @@ def solve_goal(program: Program, host: Host, grants: frozenset[str], goal_name=N
         diagnostics = (reason, size_cutoff, *search.diagnostics)
     else:
         diagnostics = (reason, *search.diagnostics)
-    return PlanningResult("UNKNOWN", None, search.visits, search.memo_hits, diagnostics)
+    return search.outcome("UNKNOWN", diagnostics=diagnostics)
 
 
 def compile_goal(program: Program, host: Host, grants: frozenset[str], goal_name=None,

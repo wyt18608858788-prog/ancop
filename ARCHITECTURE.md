@@ -4,7 +4,7 @@
 
 **Research baseline** · V0.1 at `449de36efd1a1633b13af89db3aaae5414030ee0`
 
-**Status** · V0.2 implementation candidate for independent review
+**Status** · V0.2 R1 implementation candidate for independent review
 
 ANCOP studies how typed business goals and capability contracts become
 checked execution plans with traceable evidence. ANCL is the representation
@@ -41,9 +41,9 @@ future work a common vocabulary.
 | I-01 | **Semantic Preservation** preserves type, attributes and scoped check obligations from source to invocation and goal. | A cross-period result passes a goal. A zero-step fact skips validation. |
 | I-02 | **Composition Correctness** checks each named port, source, binding, dependency and result type before execution. | A missing edge, an extra unreachable call or inconsistent shared fact executes. |
 | I-03 | **Conditional Reuse** requires deterministic implementations, full equivalent bindings and reusable transitive inputs in one authority scope. | Two independent observations collapse. Two different concrete bindings share a node. |
-| I-04 | **Bounded Completeness** enumerates unpruned candidates within the declared search and resource scope. | A small in-range oracle witness is missed, or a cutoff is reported as `UNSAT`. |
+| I-04 | **Bounded Completeness** preserves legal candidates under semantic pruning and separates exhaustive decisions, discovery under a fixed budget and efficiency measurements. | An admissible witness is pruned, a resource cutoff is reported as `UNSAT`, or a shallow witness is missed in the recorded budget regression. |
 | I-05 | **Authority Non-escalation** requires both goal effect allowance and actual host authority for each call. | A modified plan or replacement executes a forbidden or ungranted effect. |
-| I-06 | **Evidence Non-inflation** attaches independence only to a validated assertion with adequate origin support. | A known irrelevant input masks an unknown origin, distinct labels with the same root become independent, or a wrong report field inherits verification. |
+| I-06 | **Evidence Non-inflation** requires capability composition and projection to preserve the original assertion's trusted scope unless corresponding evidence establishes a wider one. | A successful amount projection hides an unknown or overlapping root in the full report, or a field assertion yields whole-text verification. |
 | I-07 | **Implementation Substitutability** permits a registered full-contract alternative subject to runtime checks. | A different contract can substitute, or contractual compatibility is represented as proved behavior equivalence. |
 
 ## ADR-001 · Bounded regression search and checked execution
@@ -87,6 +87,50 @@ compared value. Its logical support differs from the provenance of every
 execution action. A report inherits the claim only after its registered
 projection checks the actual scope and amount. [W3C PROV Data Model](https://www.w3.org/TR/prov-dm/)
 
+## ADR-002 · Scope-preserving evidence and semantic forward checking
+
+R1 repairs two uses of a partial fact outside its scope. The previous
+runtime used a checked amount projection's input lineage as the full
+report's value provenance. A downstream `unchanged` then supplied this
+narrowed lineage to an independent full-text comparison. The planner used
+nominal reachability to start enumerating a Cartesian product even when a
+remaining port had no producer with compatible attributes.
+
+**Evidence decision.** Execution edges and conservative full-value lineage
+are recorded independently of assertion support. An assertion binds a typed
+original value and its root evidence to a typed application with a whole or
+field boundary. A validated exact copy preserves the boundary. A host
+projection records a field application of a whole input assertion. It cannot
+rewrite full-value lineage or convert a field-only assertion into a
+whole-input claim. This deliberately leaves compositions of arbitrary
+field selectors outside the supported projection model. [W3C PROV-DM](https://www.w3.org/TR/prov-dm/)
+
+**Search decision.** Add one-hop semantic forward checking alongside the
+existing nominal lower bound and iterative deepening. For an attributed
+remaining port, only incompatible signatures or a proved height bound can
+defer or reject expansion. Each signature is a relaxation of an eligible
+source. Fresh symbols preserve equalities in the request and producer while
+dropping dependencies beyond nominal height, cross-source correlations and
+runtime predicates. Every actual supported match must therefore have a
+compatible signature. This sustains sound pruning and permits false
+positives to reach ordinary backtracking. Dynamic facts and parameters
+retain symbolic support. Recheck after new bindings without changing the
+named input or execution order. [Dechter and Meiri, preprocessing for constraint satisfaction](https://www.sciencedirect.com/science/article/pii/000437029490068X)
+
+A full semantic fixed point could find deeper conflicts at higher initial
+cost. Minimum-domain port ordering and per-candidate budget interleaving
+could improve other search distributions and might change which plan is
+selected under a budget. R1 uses none of those three mechanisms. The
+one-hop test addresses the observed product before it is constructed and
+charges signature preparation and comparison against the 8,000-visit limit.
+
+I-04 tracks four separate questions. Solver correctness requires a checked
+`SAT` witness and a sound basis for `UNSAT`. Finite completeness applies
+when the modeled search space is exhausted without a cutoff. Fixed-budget
+discovery is measured for explicit fixture families. Efficiency is reported
+as counted search and support work, without extrapolating to CPU or
+unbounded completeness.
+
 ## Reproducible experiment record
 
 **Environment** · Windows and Python 3.14.3. Costs below are deterministic
@@ -95,6 +139,8 @@ counts from the scripts, with the visit counter defined in [LANGUAGE.md](LANGUAG
 ```powershell
 py -3 -B -m experiments.planning --baseline
 py -3 -B -m experiments.planning
+py -3 -B -m experiments.r1 --baseline
+py -3 -B -m experiments.r1
 py -3 -B -m unittest discover -s tests -v
 ```
 
@@ -108,7 +154,7 @@ ground shapes. The symbolic oracle enumerates proof trees in the generated
 finite fixture space and checks equalities via graph components, including
 shared identities of dynamic facts and required parameter availability.
 
-| Probe and scope | V0.1 | V0.2 |
+| Probe and scope | V0.1 | V0.2 R1 |
 | --- | --- | --- |
 | 12 deterministic pure layers, each above the base consuming its predecessor twice | 4,095 emitted steps | 12 steps, 58 visits, 11 memo hits |
 | 13 layers of the same form | Cut off at 8,000 dependency visits | 13 steps, 63 visits, 12 memo hits |
@@ -130,9 +176,37 @@ the generating case ID and the discrepant outcome.
 The separate regression suite covers depth and work truncation as
 `UNKNOWN`, zero-step obligations, forged plans, authority changes,
 replacement, unknown necessary lineage, shared roots, unrelated inputs and
-invalid presentation projection. The 21 baseline tests remain. Their IR
-serialization expectation now follows the explicit V0.2 version. The
-research branch also includes 20 additional tests.
+invalid presentation projection. All 41 tests from the R1 baseline run
+with their existing expectations. Nine new test methods cover scoped text
+and numeric assertions, replacement and repeated composition, the
+same-height search matrix, dynamic support and independent symbolic
+compatibility checks.
+
+### R1 experiment record
+
+The comparison uses the exact compiler at
+`f7d0f1ec07515f73b599a5391be7968c56ce2cfc`. The 104 cases cross all 13
+positions of the incompatible port with two role-bearing capability name
+orders, two declaration orders and two host registration orders. The
+baseline budget probe at 20,000 visits measures the old workload to obtain
+a witness. The actual matrix uses 8,000 for both versions.
+
+| Probe | R1 baseline | R1 |
+| --- | --- | --- |
+| Same-height matrix | 96 SAT and 8 UNKNOWN | 104 SAT with correct one-step executions |
+| Total / worst visits at the default budget | 97,076 / 8,000 | 468 / 6 |
+| Dead candidate first, conflicting port last | 8,000 and UNKNOWN. SAT at 16,388 in the separate enlarged-budget probe | SAT at 6 |
+| Direct candidate first, or conflicting port first | 3 or 6 visits | 3 or 6 visits |
+| New support work for the worst R1 cases | Absent | One signature preparation and one compatibility probe already included in the 6 visits |
+| Unknown note or note sharing the full-text reference root, projection on | Full-text VERIFIED with or without a preserving copy | Full-text UNVERIFIED in all four paths. The checked amount field remains VERIFIED |
+| Same two note cases, projection off | Full-text UNVERIFIED | Full-text UNVERIFIED with no projected claim |
+
+The independent acceptance's historical graph family reported 840 SAT,
+1,184 UNSAT and 24 UNKNOWN in 2,048 judgments. Its generator and per-case
+results were not available in the repository or PR. That historical family
+was not replayed in R1. It is distinct from the replayed 2,048-judgment
+reconstruction and the 297 new generated judgments. The reported historical
+UNKNOWN results remain undecided for this delivery.
 
 ### Limits and future research
 
@@ -153,8 +227,9 @@ distribution terms and licensing remain separate decisions.
 
 这份架构草案区分八条长期主轴与 V0.2 的实际实现。核心决策采用有界反向规划、
 独立计划检查和保守复用。缓存复用求解配方，执行共享要求已登记的确定性和完整绑定，
-实际读取仍按发生次数记录。证据以经过检查的值、断言和来源为边界，报表只承接经过
-字段核验的勾稽结论。
+实际读取仍按发生次数记录。R1 在展开组合前以当前绑定检查语义相容性，并区分
+正确性、有限范围内的穷尽、固定预算找解和工作量。完整值保留必要输入谱系，
+局部字段勾稽不得扩大为全文验证。
 
 实验记录列出了 V0.1 基线、固定生成规则、随机种子、判定分母和失败反例。
 2,048 次重建判定和 297 次新增判定只支持所记录的有限范围。

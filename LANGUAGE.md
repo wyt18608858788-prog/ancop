@@ -71,24 +71,38 @@ must be positive. User programs and catalog declarations use the same parser.
 
 A given has height zero. A capability adds one to its maximum input height,
 with zero-input capabilities at height one. Planning tries increasing heights.
-A nominal reachability relaxation supplies a lower bound by dropping
-attribute constraints. Conditional unification and backtracking still check
-type and binding constraints. Compatible concrete facts precede facts with
-unresolved positions. Other ties follow the deterministic candidate and port
-orders. This discovers a feasible plan within the explored height and visit
-budgets, without a claim about minimum execution cost.
+A nominal reachability relaxation supplies a lower bound. Before enumerating
+a product of input choices, forward checking tests the remaining attributed
+ports against compatible fact and producer signatures. The planner repeats
+this check when a preceding input extends the current bindings. It keeps
+distinct positions and repeated parameter equalities when normalizing a
+port's terms. It treats each prospective source independently, leaves
+unresolved values symbolic and ignores correlations with its dependencies
+beyond their nominal minimum height. This relaxation can reject a branch
+when no signature is compatible. A compatible signature supplies only a
+possible source and a height lower bound.
+
+The planner continues to unify actual choices and backtrack in declared
+input order. It preserves the identities of named facts and the occurrence
+of each independent read. Compatible concrete facts precede facts with
+unresolved positions. Discovery within a fixed budget can still depend on
+the order and complexity of genuinely compatible candidates.
 
 | Outcome | Meaning |
 | --- | --- |
 | `SAT` | The independent checker accepted a plan for the static and conditional constraints. Runtime predicates and unknown facts still have obligations. |
-| `UNSAT` | Nominal unreachability or complete enumeration with no eligible plan and no unexplored cutoff. This applies to the current program, bindings, effects and grants. |
+| `UNSAT` | A sound impossibility result, or complete enumeration with no eligible plan and no unexplored cutoff. This applies to the current program, bindings, effects and grants. |
 | `UNKNOWN` | A size, height, recursion or work limit left the search unable to decide. |
 
 The default bounds are 128 visible types, 128 givens, 512 visible capability
 contracts, 16 input ports per contract, 24 units of capability dependency
-height, 8,000 search visits and 4,096 emitted steps. A visit counts a match
-entry, relevant fact or candidate inspection, or yielded memoized recipe.
-Height and resource cutoffs produce `UNKNOWN`. A cycle without a reachable
+height, 8,000 search visits and 4,096 emitted steps. The visit counter
+retains charges for match entries, relevant fact or candidate inspections
+and yielded memoized recipes. It charges one additional visit per relaxed
+signature preparation and per compatibility probe. `check` exposes
+`support_preparations`, `support_probes` and `support_requests`. Requests
+include cached lookups. The bounds cached by normalized signature are scoped
+to one solve. Height and resource cutoffs produce `UNKNOWN`. A cycle without a reachable
 nominal base can be rejected by the relaxation. Other recursive dependencies
 are explored to the stated height and may remain undecided. Ground monomorphic
 dependency cones can replay recipes within one search height. Generic and
@@ -120,36 +134,56 @@ Execution shares only full bindings to host-attested deterministic pure
 implementations, including their allowed alternatives, within one plan's
 authority scope. Every transitive dependency must also be reusable. Source
 identity is the named fact or prior step, together with port and specialized
-type. Reads and unverified pure implementations remain distinct occurrences.
+type. Reads and pure implementations without a determinism attestation retain distinct occurrences.
 Equivalent contracts allow preflight-checked substitution. They furnish no
 proof of observational equivalence. Plans use a fixed execution graph.
 
 ## Evidence
 
-Execution records checks for nominal value and payload, scope, preconditions,
-value preservation and registered origin support. Origins propagate with a
-completeness flag over all necessary inputs. An unregistered observation or
-caller-provided fact supplies unknown lineage. A known sibling cannot fill
-that gap. Host labels may designate overlapping roots.
+Execution keeps four concepts separate.
+
+- **Execution Dependency** records the actual incoming edges and adapter
+  invocation. Authority and execution order come from the checked plan.
+- **Value Provenance** combines the roots and completeness of every input
+  conservatively, plus the registered roots of a direct observation. A
+  caller-provided fact or unregistered observation carries unknown lineage.
+  A projection, a local assertion or a copy cannot discard those deps or
+  make an incomplete whole value complete.
+- **Scoped Assertion** names the original subject and rule, its exact
+  typed value including attributes and decimal or text payload, its
+  supporting dependencies and roots, and its conclusion. It also identifies
+  the current value and the whole or field boundary to which the claim applies.
+- **Evidence Projection** associates a verified source assertion with a
+  declared output field after checking the actual values and business scope.
+  The original typed subject and support remain intact. An `unchanged`
+  copy transfers the existing boundary. A field-only assertion cannot
+  serve as a whole-input claim for a subsequent projection. Legacy
+  validators that omit the field name retain a field-only boundary.
 
 An independent reconciliation requires successful equality and a distinct
 primary value anchor established by the sole checked `unchanged` input on a
-pure step. The reference must be a direct observation. Both sides need complete,
-nonempty and disjoint registered root sets. With no validated anchor, value
-support is conservatively computed from all inputs and the independence
-assertion stays `UNVERIFIED`. A checked projection can carry a numeric
-assertion to an actual report field. It retains the subject, amount and scope
-of the original assertion and records its target. Result-level `VERIFIED`
-summarizes the applicable reconciliation assertions. The trace distinguishes
-those claims from passing type checks and from host-attested origin support.
+pure step. It compares that anchor's complete value provenance with a direct
+reference observation. Both sides need complete, nonempty and disjoint
+registered root sets. The resulting whole-value assertion is about the
+compared value. Its narrower logical support never replaces the output's
+conservative value provenance. A failed or unavailable field validator
+carries no assertion to its target.
+
+`whole_verification` summarizes only whole-value reconciliation assertions.
+Field reconciliation results are in the assertion records. The compatible
+`verification` summary carries an explicit `verification_scope` of
+`whole`, `fields` or `none`. When whole assertions exist, they determine
+that summary. A field-only `VERIFIED` states the status of those fields.
 
 ## 中文说明
 
 - 类型统一使用名义类型与属性原子。未知事实共享同名事实的运行时绑定。
   合法恒假条件只淘汰所属候选。语法错误和非法目录声明仍报错。
-- 规划按依赖高度搜索。名义不可达或完整穷尽为 `UNSAT`，存在受检计划为
-  `SAT`，资源或范围截断为 `UNKNOWN`。运行时仍核验事实、权限和契约。
+- 规划按依赖高度搜索。展开输入组合前，以当前绑定对剩余端口做相容签名检查。
+  已证实无支持或完整穷尽可报告 `UNSAT`。动态条件保持可能，资源或范围截断为
+  `UNKNOWN`。存在受检计划为 `SAT`，运行时仍核验事实、权限和契约。
 - 求解配方可缓存。执行复用还要求宿主认可确定性、绑定完整、权限环境一致、
   传递依赖可复用。独立读取各执行一次。
-- 独立勾稽需要值锚点、直接参考和已登记的完整独立根。报表文本经过字段投影
-  检查才继承该数值断言。来源登记用于虚构实验，真实数据的真实性与独立性仍需验证。
+- 完整值保留全部输入谱系。局部投影和精确复制只能延续已核验的断言边界。
+  全文状态由 `whole_verification` 表示，字段断言单独记录原始类型、业务范围、
+  实际验证值及来源。来源登记用于虚构实验，真实数据的真实性与独立性仍需验证。

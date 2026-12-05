@@ -81,7 +81,9 @@ def main(argv=None):
         if args.command == "check":
             result = {"status": "CHECKED", "planning_status": planning.status, "goal": plan.goal.name,
                       "steps": len(plan.steps), "runtime_checks": len(plan.checks), "visits": planning.visits,
-                      "memo_hits": planning.memo_hits}
+                      "memo_hits": planning.memo_hits, "support_requests": planning.support_requests,
+                      "support_preparations": planning.support_preparations,
+                      "support_probes": planning.support_probes}
         elif args.command == "compile":
             result = plan
         else:

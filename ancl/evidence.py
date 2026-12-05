@@ -1,6 +1,12 @@
 """Assertion-scoped results and conservative synthetic source provenance."""
-from dataclasses import dataclass
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import Callable, Literal, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .semantics import Value
 
 
 @dataclass(frozen=True)
@@ -24,6 +30,21 @@ class Lineage:
 
 
 @dataclass(frozen=True)
+class EvidenceTarget:
+    record: str
+    value: Value
+    boundary: Literal["whole", "field"] = "whole"
+    field: str | None = None
+
+
+@dataclass(frozen=True)
+class FieldProjection:
+    port: str
+    field: str | None
+    validate: Callable[[Value, Value], bool]
+
+
+@dataclass(frozen=True)
 class Evidence:
     kind: str
     subject: str
@@ -36,6 +57,11 @@ class Evidence:
     reference: Lineage | None = None
     limitations: tuple[str, ...] = ()
     projected_to: str | None = None
+    asserted_value: Value | None = None
+    applies_to: EvidenceTarget | None = None
+
+    def transfer(self, target):
+        return replace(self, applies_to=target, projected_to=target.record)
 
 
 def assess_independence(primary, reference, *, direct):

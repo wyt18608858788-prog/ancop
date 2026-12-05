@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
 
+from .evidence import FieldProjection
 from .ir import GoalIR
 from .syntax import Capability, Program, TypeDecl
 
@@ -40,7 +41,7 @@ class Host:
     catalogs: dict[str, Program]
     implementations: dict[str, Implementation]
     source_origins: dict[str, frozenset[str]] = field(default_factory=dict)
-    projections: dict[str, tuple[str, Callable[[Value, Value], bool]]] = field(default_factory=dict)
+    projections: dict[str, FieldProjection | tuple[str, Callable[[Value, Value], bool]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
