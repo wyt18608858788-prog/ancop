@@ -1,9 +1,10 @@
 """Preflight and execute canonical plans with assertion-scoped evidence."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from .checker import check_plan
-from .evidence import Evidence, EvidenceTarget, FieldProjection, Lineage, assess_independence
+from .evidence import Evidence, EvidenceTarget, EvidenceTransfer, Lineage, SemanticIdentity, assess_independence
+from .evidence_transfer import checked_mappings, legacy_projection_check, value_identity
 from .ir import atom, slot
 from .semantics import RuntimeErrorANCL, Value
 
@@ -25,6 +26,7 @@ class Record:
     value_provenance: Lineage
     observation: bool = False
     assertions: tuple[Evidence, ...] = ()
+    identity: SemanticIdentity | None = None
 
 
 def match_value(value, expected, types, unknowns, where):
@@ -77,51 +79,36 @@ def applicable_assertions(record, source):
                  and item.applies_to.record == source and item.applies_to.value == record.value)
 
 
-def project_assertions(step, impl, inputs, value, projection, bindings):
-    if projection is None or step.contract.effect != "pure" or not isinstance(value.payload, str):
-        return (), ()
-    if not isinstance(projection, FieldProjection):
-        port, validator = projection
-        projection = FieldProjection(port, None, validator)
-    port = projection.port
-    if port not in inputs:
-        return (), ()
-    source = inputs[port]
-    target = EvidenceTarget(step.id, value, "field", projection.field)
-    try:
-        confirmed = source.value.attrs == value.attrs and projection.validate(source.value, value) is True
-    except (TypeError, ValueError, ArithmeticError):
-        confirmed = False
-    check = Evidence("projection", step.id, f"host projection {impl.id}/{port}", (bindings[port],),
-                     "PASSED" if confirmed else "UNVERIFIED", scope=value.attrs,
-                     limitations=("checked field only",), asserted_value=source.value,
-                     applies_to=target if confirmed else None)
-    if not confirmed:
-        return (), (check,)
-    inherited = tuple(item.transfer(target) for item in applicable_assertions(source, bindings[port])
-                      if item.applies_to.boundary == "whole")
-    return inherited, (check,)
-
-
-def evaluate_assertions(step, impl, inputs, value, lineage, projection):
+def evaluate_assertions(step, impl, inputs, whole, lineage, mappings, legacy, types):
+    value = whole.value
     bindings = {edge.port: edge.source for edge in step.inputs}
-    copies = set()
+    copies, semantic_matches = set(), set()
     checks, assertions = [], []
+
+    if step.contract.effect == "pure":
+        relations, mapping_checks = checked_mappings(impl.id, inputs, whole, mappings, bindings, types)
+        checks.extend(mapping_checks)
+        if legacy is not None:
+            checks.append(legacy_projection_check(impl.id, inputs, whole, legacy, bindings))
+    else:
+        relations = ()
+    whole_relations = {r.port: r for r in relations
+                       if r.source.boundary == r.target.boundary == "whole"}
+
     for condition in step.contract.verifies:
         port = condition.args[1]
-        reference = inputs[port]
-        if value.attrs != reference.value.attrs or value.payload != reference.value.payload:
+        source = inputs[port]
+        if value.attrs != source.value.attrs or value.payload != source.value.payload:
             raise RuntimeErrorANCL(f"{step.contract.name}: verification {condition} failed")
+        if (whole.identity is not None and whole.identity == source.identity) or port in whole_relations:
+            semantic_matches.add(port)
         if condition.operation == "unchanged":
             copies.add(port)
             checks.append(Evidence("computation", step.id, str(condition), (step.id, bindings[port]), "PASSED",
-                                   scope=value.attrs, limitations=("value preservation only",)))
+                                   scope=value.attrs, limitations=("checked payload and scope equality",)))
 
     anchor = next(iter(copies)) if step.contract.effect == "pure" and len(copies) == 1 else None
-    # An exact-copy check can supply a local comparison subject. The output
-    # still retains the full dependency provenance for downstream checks.
     support = inputs[anchor].value_provenance if anchor is not None else lineage
-    whole = EvidenceTarget(step.id, value)
     for condition in step.contract.verifies:
         if condition.operation != "equal":
             continue
@@ -131,22 +118,35 @@ def evaluate_assertions(step, impl, inputs, value, lineage, projection):
             reason = "no distinct checked primary value anchor"
             dependencies = (step.id, *bindings.values())
         else:
-            reason = assess_independence(support, reference.value_provenance, direct=reference.observation)
             dependencies = (step.id, bindings[anchor], bindings[port])
+            if anchor not in semantic_matches or port not in semantic_matches:
+                reason = "whole-value semantic correspondence is missing"
+            else:
+                reason = assess_independence(support, reference.value_provenance, direct=reference.observation)
         limitations = (reason,) if reason else ("independent equality under registered host lineage",)
         assertions.append(Evidence(
             "reconciliation", step.id, str(condition), dependencies, "UNVERIFIED" if reason else "VERIFIED",
             scope=value.attrs, amount=value.payload if isinstance(value.payload, Decimal) else None,
             primary=support, reference=reference.value_provenance, limitations=limitations,
-            asserted_value=value, applies_to=whole
+            asserted_value=value, applies_to=whole, asserted_identity=whole.identity,
+            basis_correspondences=tuple(whole_relations[p] for p in (anchor, port) if p in whole_relations)
         ))
 
-    if anchor is not None:
+    if anchor is not None and whole.identity is not None and whole.identity == inputs[anchor].identity:
         for item in applicable_assertions(inputs[anchor], bindings[anchor]):
-            target = EvidenceTarget(step.id, value, item.applies_to.boundary, item.applies_to.field)
-            assertions.append(item.transfer(target))
-    projected, projection_checks = project_assertions(step, impl, inputs, value, projection, bindings)
-    return (*assertions, *projected), (*checks, *projection_checks)
+            source = item.applies_to
+            if source.identity is not None and source.identity.whole() == whole.identity:
+                target = replace(source, record=step.id, value=value)
+                assertions.append(item.transfer(EvidenceTransfer(source, target, impl.id, anchor,
+                                                                 "checked copy of the same representation")))
+    for relation in relations:
+        for item in applicable_assertions(inputs[relation.port], relation.source.record):
+            if item.applies_to == relation.source:
+                transferred = item.transfer(relation)
+                if not any(a.subject == transferred.subject and a.rule == transferred.rule
+                           and a.applies_to == transferred.applies_to for a in assertions):
+                    assertions.append(transferred)
+    return tuple(assertions), tuple(checks)
 
 
 def verification_status(assertions):
@@ -161,6 +161,8 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
     types = {t.name: t for t in plan.types}
     origins = {label: frozenset(roots) for label, roots in host.source_origins.items()}
     projections = host.projections.copy()
+    representations = host.representations.copy()
+    mappings = {key: tuple(items) for key, items in host.evidence_mappings.items()}
     evidence = []
 
     # All givens, effects, and adapter identities are checked before callbacks.
@@ -170,7 +172,7 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
             raise RuntimeErrorANCL(f"missing given value: {fact.name}")
         value = facts[fact.name]
         match_value(value, fact.type, types, unknowns, source)
-        records[source] = Record(value, Lineage())
+        records[source] = Record(value, Lineage(), identity=value_identity(value))
         evidence.extend(checked_value(source, source, value))
         evidence.append(Evidence("provenance", source, "caller-provided fact", (source,), "UNVERIFIED",
                                  limitations=("no registered origin for caller-provided value",)))
@@ -213,14 +215,16 @@ def execute(plan, host, grants, *, facts=None, replacements=None):
                                tuple(edge.source for edge in step.inputs),
                                "CONFIRMED" if lineage.complete and lineage.roots else "UNVERIFIED",
                                primary=lineage, limitations=("trusted synthetic origin registry",)))
+        identity = value_identity(value, representations.get(impl.id))
+        whole = EvidenceTarget.identified(step.id, value, identity)
         assertions, verification_checks = evaluate_assertions(
-            step, impl, inputs, value, lineage, projections.get(impl.id))
+            step, impl, inputs, whole, lineage, mappings.get(impl.id, ()), projections.get(impl.id), types)
         checks.extend(verification_checks)
-        records[step.id] = Record(value, lineage, own_observation, assertions)
+        records[step.id] = Record(value, lineage, own_observation, assertions, identity)
         trace.append({"step": step.id, "contract": f"{cap.name}@{cap.version}",
                       "implementation": impl.id, "sources": sorted(lineage.labels),
                       "inputs": tuple(edge.source for edge in step.inputs),
-                      "value_provenance": lineage,
+                      "value_provenance": lineage, "semantic_identity": identity,
                       "verification_checks": [item.conclusion for item in assertions],
                       "evidence": (*checks, *assertions)})
 

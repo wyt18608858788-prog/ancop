@@ -3,7 +3,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from ancl.core import SearchLimits, Value, compile_goal, run, solve_goal
-from ancl.evidence import FieldProjection
+from ancl.evidence import EvidenceMapping, SemanticIdentity
 from ancl.syntax import Binding, parse
 from experiments.r1 import search_matrix
 from test_semantic_core import fixture
@@ -68,10 +68,33 @@ def report_fixture(note_origin, *, goal="VerifiedReport", copied=False, projecti
         "fixture.report_ref": frozenset({"report-archive"}),
     }
     program, host = fixture(source, functions, origins=origins)
+    def read_total(value):
+        amount, note = value.payload.split("|")
+        if not note.startswith("note=") or not amount.startswith("total="):
+            raise ValueError("incorrect test report layout")
+        return Decimal(amount.removeprefix("total="))
+
+    checked = SemanticIdentity.decimal("Checked")
+    reports = {name: SemanticIdentity(name, "test.total-note") for name in
+               ("Report", "Copy", "ReportRef", "VerifiedReport")}
+    field = {name: replace(identity, field="total") for name, identity in reports.items()}
+    mappings = {
+        "fixture.check": (EvidenceMapping("amount", SemanticIdentity.decimal("Amount"), checked),
+                          EvidenceMapping("reference", SemanticIdentity.decimal("AmountRef"), checked)),
+        "fixture.copy": (EvidenceMapping("report", field["Report"], field["Copy"], read_total, read_total),),
+        "fixture.compare": (
+            EvidenceMapping("report", reports[primary], reports["VerifiedReport"]),
+            EvidenceMapping("reference", reports["ReportRef"], reports["VerifiedReport"]),
+            EvidenceMapping("report", field[primary], field["VerifiedReport"], read_total, read_total),
+        ),
+    }
     if projection:
-        validator = lambda amount, report: (report.attrs == amount.attrs
-                                            and report.payload.split("|")[0] == f"total={amount.payload}")
-        host = replace(host, projections={"fixture.render": ("amount", validator)})
+        mappings["fixture.render"] = (EvidenceMapping("amount", checked, field["Report"],
+                                                      read_target=read_total),)
+    host = replace(host, evidence_mappings=mappings, representations={
+        "fixture.render": reports["Report"], "fixture.copy": reports["Copy"],
+        "fixture.report_ref": reports["ReportRef"], "fixture.compare": reports["VerifiedReport"],
+    })
     facts = {"note": Value("Note", attrs, "audited")} if note_origin == "unknown" else {}
     return program, host, facts
 
@@ -106,8 +129,6 @@ class ScopedEvidenceR1Tests(unittest.TestCase):
 
     def test_field_assertion_survives_exact_copy_with_original_typed_subject(self):
         program, host, facts = report_fixture("unknown", goal="Copy", copied=True)
-        port, validator = host.projections["fixture.render"]
-        host = replace(host, projections={"fixture.render": FieldProjection(port, "total", validator)})
         result = run(compile_goal(program, host, GRANTS), host, GRANTS, facts=facts)
         assertion, = [item for item in result.evidence if item.kind == "reconciliation"]
         self.assertEqual(result.verification, "VERIFIED")
@@ -137,7 +158,8 @@ class ScopedEvidenceR1Tests(unittest.TestCase):
         alternate = replace(corrupt, id="fixture.render_bad")
         program = replace(program, bindings=(*program.bindings, Binding("Render", 1, alternate.id)))
         host = replace(host, implementations={**host.implementations, valid.id: valid, alternate.id: alternate},
-                       projections={**host.projections, alternate.id: host.projections[valid.id]})
+                       representations={**host.representations, alternate.id: host.representations[valid.id]},
+                       evidence_mappings={**host.evidence_mappings, alternate.id: host.evidence_mappings[valid.id]})
         plan = compile_goal(program, host, GRANTS)
         self.assertEqual(run(plan, host, GRANTS, facts=facts).verification, "VERIFIED")
         step = next(step for step in plan.steps if step.implementation == valid.id)
@@ -161,9 +183,12 @@ class ScopedEvidenceR1Tests(unittest.TestCase):
         program = replace(program, types=(*program.types, *wrapper.types),
                           capabilities=(*program.capabilities, *wrapper.capabilities),
                           bindings=(*program.bindings, *wrapper.bindings), goals=wrapper.goals)
+        envelope = SemanticIdentity("Envelope", "test.envelope")
         host = replace(host, implementations={**host.implementations, wrap.id: wrap},
-                       projections={**host.projections, wrap.id: FieldProjection(
-                           "report", "body", lambda report, output: output.payload == f"<{report.payload}>")})
+                       representations={**host.representations, wrap.id: envelope},
+                       evidence_mappings={**host.evidence_mappings, wrap.id: (EvidenceMapping(
+                           "report", host.representations["fixture.render"], replace(envelope, field="body"),
+                           read_target=lambda value: value.payload[1:-1]),)})
         result = run(compile_goal(program, host, GRANTS), host, GRANTS, facts=facts)
         self.assertEqual(result.verification_scope, "none")
         self.assertEqual(result.whole_verification, "UNVERIFIED")

@@ -30,11 +30,56 @@ class Lineage:
 
 
 @dataclass(frozen=True)
+class SemanticIdentity:
+    type_name: str
+    layout: str
+    version: int = 1
+    field: str | None = None
+
+    def __post_init__(self):
+        if (not self.type_name or not self.layout or self.version < 1
+                or self.field is not None and not self.field.strip()):
+            raise ValueError("semantic identity requires a type, versioned layout and any named field")
+
+    def whole(self):
+        return replace(self, field=None) if self.field is not None else self
+
+    @classmethod
+    def decimal(cls, type_name):
+        return cls(type_name, "decimal")
+
+
+@dataclass(frozen=True)
+class EvidenceMapping:
+    port: str
+    source: SemanticIdentity
+    target: SemanticIdentity
+    read_source: Callable[[Value], Decimal | str] | None = None
+    read_target: Callable[[Value], Decimal | str] | None = None
+
+
+@dataclass(frozen=True)
 class EvidenceTarget:
     record: str
     value: Value
     boundary: Literal["whole", "field"] = "whole"
     field: str | None = None
+    identity: SemanticIdentity | None = None
+    field_value: Decimal | str | None = None
+
+    @classmethod
+    def identified(cls, record, value, identity, field_value=None):
+        field = identity.field if identity is not None else None
+        return cls(record, value, "field" if field is not None else "whole", field, identity, field_value)
+
+
+@dataclass(frozen=True)
+class EvidenceTransfer:
+    source: EvidenceTarget
+    target: EvidenceTarget
+    implementation: str
+    port: str
+    rule: str
 
 
 @dataclass(frozen=True)
@@ -59,9 +104,13 @@ class Evidence:
     projected_to: str | None = None
     asserted_value: Value | None = None
     applies_to: EvidenceTarget | None = None
+    asserted_identity: SemanticIdentity | None = None
+    basis_correspondences: tuple[EvidenceTransfer, ...] = ()
+    transfers: tuple[EvidenceTransfer, ...] = ()
 
-    def transfer(self, target):
-        return replace(self, applies_to=target, projected_to=target.record)
+    def transfer(self, relation):
+        return replace(self, applies_to=relation.target, projected_to=relation.target.record,
+                       transfers=(*self.transfers, relation))
 
 
 def assess_independence(primary, reference, *, direct):

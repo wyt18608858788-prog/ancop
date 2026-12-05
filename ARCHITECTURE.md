@@ -4,7 +4,7 @@
 
 **Research baseline** · V0.1 at `449de36efd1a1633b13af89db3aaae5414030ee0`
 
-**Status** · V0.2 R1 implementation candidate for independent review
+**Status** · V0.2 R2 implementation candidate for independent review
 
 ANCOP studies how typed business goals and capability contracts become
 checked execution plans with traceable evidence. ANCL is the representation
@@ -16,8 +16,8 @@ future work a common vocabulary.
 | Axis | Implemented in this prototype | Reserved or long-term research |
 | --- | --- | --- |
 | ANCL Language | Minimal grammar, named ports, typed goals, versioned contracts and effect declarations | Language evolution and portability |
-| Semantic Core | Nominal attribute types, scoped equality, preconditions, assertions and effect ceiling | Units, temporal scopes, refinements and explicit semantic mappings |
-| Capability Compiler | Bounded regression planning and conditional executable DAG construction | Additional search strategies and optimization evidence |
+| Semantic Core | Nominal attribute types, scoped equality, preconditions, versioned evidence identities and effect ceiling | Units, temporal scopes, refinements and explicit semantic mappings |
+| Capability Compiler | Bounded regression, joint local binding support and conditional executable DAG construction | Additional search strategies and optimization evidence |
 | Capability Registry | Trusted in-process catalog and contract-to-adapter bindings | Version compatibility, trust, publishing and discovery |
 | Canonical IR | Versioned Goal IR and Plan IR with complete check obligations and independent checking | Stable external exchange and proof formats |
 | Capability Runtime | Checked fixed plans, distinct read invocations, pure/read effects, assertion traces and controlled replacement | Isolation, qualified snapshots, transactions and replanning |
@@ -43,7 +43,7 @@ future work a common vocabulary.
 | I-03 | **Conditional Reuse** requires deterministic implementations, full equivalent bindings and reusable transitive inputs in one authority scope. | Two independent observations collapse. Two different concrete bindings share a node. |
 | I-04 | **Bounded Completeness** preserves legal candidates under semantic pruning and separates exhaustive decisions, discovery under a fixed budget and efficiency measurements. | An admissible witness is pruned, a resource cutoff is reported as `UNSAT`, or a shallow witness is missed in the recorded budget regression. |
 | I-05 | **Authority Non-escalation** requires both goal effect allowance and actual host authority for each call. | A modified plan or replacement executes a forbidden or ungranted effect. |
-| I-06 | **Evidence Non-inflation** requires capability composition and projection to preserve the original assertion's trusted scope unless corresponding evidence establishes a wider one. | A successful amount projection hides an unknown or overlapping root in the full report, or a field assertion yields whole-text verification. |
+| I-06 | **Evidence Non-inflation** preserves asserted identity, business scope and support across capability composition and checked correspondence. | An equal text with a different nominal type or layout inherits a field claim without correspondence, or field lineage upgrades whole-value verification. |
 | I-07 | **Implementation Substitutability** permits a registered full-contract alternative subject to runtime checks. | A different contract can substitute, or contractual compatibility is represented as proved behavior equivalence. |
 
 ## ADR-001 · Bounded regression search and checked execution
@@ -131,6 +131,54 @@ discovery is measured for explicit fixture families. Efficiency is reported
 as counted search and support work, without extrapolating to CPU or
 unbounded completeness.
 
+## ADR-003 · Semantic identity and joint binding
+
+**Evidence decision.** Payload equality remains an executable ANCL
+assertion. It is one condition of evidence transfer. R2 distinguishes the
+tested value, its nominal type and representation version, and a field
+identity within that representation. Same-identity exact copying can
+preserve scope, including an already identified field. All crossed
+identities require a mapping declared for the actual selected adapter.
+The runtime checks the current identities, typed business dimensions,
+scope and extracted values. Whole comparison asserts equivalence only
+when both checked sides share a known identity or have checked whole
+correspondences. Field-to-field paths can compose through individually
+validated links. The original evidence basis and the chain of subsequent
+transfers remain distinct.
+
+PROV's typed relations and specialization constraints motivate retaining
+the relation and its scope. Avro's separate writer/reader schemas motivate
+explicit resolution across representations. R2 uses neither as a proof
+of financial equivalence and introduces no external schema engine or
+provenance store. [W3C PROV Constraints](https://www.w3.org/TR/prov-constraints/) · [Avro 1.12 Schema Resolution](https://avro.apache.org/docs/1.12.0/specification/#schema-resolution)
+
+**Planning decision.** R1 forward checking relaxed each port independently.
+Its copies of the wildcard fact erased the association needed to refute
+the conjunction `B<L>` and `B<R>` against a single named `B<?>`. R2 retains
+the existing branch unifier and uses its fact identities in a bounded
+local domain check. Candidate output shapes stay conservative. Each
+abstract derived occurrence is fresh, so two independent reads may supply
+different values. The local test uses smaller-domain-first ordering over
+the initially filtered domains. Search and Plan IR still bind ports and
+schedule execution as before.
+
+An actual proof induces a relaxed support assignment and satisfies the
+same equalities on shared givens. Thus an exhaustive local refutation with
+no height-deferred support can reject that branch. Local consistency is
+only a necessary condition for the full plan. R2 uses forward compatibility
+and a capped joint trial instead of a global arc-consistency fixed point,
+a domain-wide external solver, or round-robin candidate scheduling. A
+local trial cutoff falls back to regression search. Probes are charged to
+the original budget. [CS188 Constraint Filtering](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/filtering.html) · [CS188 Variable Ordering](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/ordering.html)
+
+**I-04 claims.** Plan correctness is checked on the emitted IR. An `UNSAT`
+decision requires sound refutation or exhaustion without an undecided
+cutoff. Completeness within the finite explored fragment concerns that
+enumeration. Fixed-budget discovery is demonstrated on the specified
+families. Total compile cost includes registry/lowering preparation,
+support preprocessing, probes and ordinary exploration. No finite
+budget is a general guarantee of discovery.
+
 ## Reproducible experiment record
 
 **Environment** · Windows and Python 3.14.3. Costs below are deterministic
@@ -141,6 +189,8 @@ py -3 -B -m experiments.planning --baseline
 py -3 -B -m experiments.planning
 py -3 -B -m experiments.r1 --baseline
 py -3 -B -m experiments.r1
+py -3 -B -m experiments.r2 --baseline
+py -3 -B -m experiments.r2
 py -3 -B -m unittest discover -s tests -v
 ```
 
@@ -154,7 +204,7 @@ ground shapes. The symbolic oracle enumerates proof trees in the generated
 finite fixture space and checks equalities via graph components, including
 shared identities of dynamic facts and required parameter availability.
 
-| Probe and scope | V0.1 | V0.2 R1 |
+| Probe and scope | V0.1 | V0.2 R2 |
 | --- | --- | --- |
 | 12 deterministic pure layers, each above the base consuming its predecessor twice | 4,095 emitted steps | 12 steps, 58 visits, 11 memo hits |
 | 13 layers of the same form | Cut off at 8,000 dependency visits | 13 steps, 63 visits, 12 memo hits |
@@ -208,6 +258,48 @@ was not replayed in R1. It is distinct from the replayed 2,048-judgment
 reconstruction and the 297 new generated judgments. The reported historical
 UNKNOWN results remain undecided for this delivery.
 
+### R2 experiment record
+
+The search script compares the exact R1 compiler at
+`d0d11c4c27db8e2d01961180776bd968ea79858f` with R2. The 40 cases combine
+five port orders, including the original trailing conflict, with two
+capability name orders, declaration orders and adapter registration
+orders. Each R2 witness is executed. Both matrices use 8,000 visits.
+The enlarged-budget baseline diagnostic measures the original workload
+separately.
+
+| Probe | R1 | R2 |
+| --- | --- | --- |
+| Original dead-first joint conflict | UNKNOWN at 8,000 and SAT at 14,341 in the enlarged diagnostic | SAT at 10 with the one-step producer |
+| Direct-first or both B ports first | SAT at 2 or 10 visits | SAT at 2 or 10 visits |
+| All permutations | 28 SAT and 12 UNKNOWN | 40 valid one-step SAT and 0 UNKNOWN |
+| Matrix search visits | 96,996 | 240 including 80 joint probes |
+| Matrix support preparations and unary probes | 20 and 40 | 20 and 40 |
+| Matrix initial preprocessing and total solve time, single Windows/Python 3.14.3 run | 1.7 ms and 134.0 ms | 1.7 ms and 8.0 ms |
+
+Preprocessing timing covers lowering and initial search indexes. Lazy
+signature preparation and all lookahead are included in the solve time.
+The finance example takes 22 visits at R1 and 36 at R2, with the additional
+14 visits charged to joint probes. Times are sample measurements with no
+general speed guarantee. Additional
+independent oracle cases cover sharing one compatible dynamic fact,
+multiple distinct facts, insufficient distinct bindings, independent
+read occurrences, multi-attribute equality and depth truncation. The
+reconstructed graph family remains 2,048/2,048, the generated family
+297/297 and the independent read count 17/17. The separately reported
+historical family and its 24 cutoffs were not replayed.
+
+R1 treated an equal cross-type text copy as a field inheritance path and
+a legacy boolean validator as an attestation. It also propagated a
+host `IndexError`. R2 requires identity-preserving copy or an explicit,
+value-checked correspondence. Same nominal type with a different version
+stops automatic inheritance. A registered mapping can transfer to a new
+field identity only when both declared field readers agree. The financial
+amount still verifies at the report field. The 50 R1 tests remain as
+regression cases. R1's positive cross-type fixture setups now declare the
+correspondences they had previously assumed. Ten R2 methods add negative
+and positive coverage.
+
 ### Limits and future research
 
 The default planning budgets and supported semantics are defined in the
@@ -233,4 +325,6 @@ distribution terms and licensing remain separate decisions.
 
 实验记录列出了 V0.1 基线、固定生成规则、随机种子、判定分母和失败反例。
 2,048 次重建判定和 297 次新增判定只支持所记录的有限范围。
-更广泛的完备性、最优性、实现行为等价和真实来源独立性仍待研究。
+R2 用带版本的表示与字段身份约束证据迁移，用保留事实身份的联合约束检查约束
+搜索。两种机制分别保持原始证据与实际执行依赖。历史 24 项深度截断没有重新判定。
+普遍的固定预算找解、通用表示映射、实现行为等价和真实来源独立性仍待研究。

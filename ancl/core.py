@@ -1,6 +1,7 @@
 """Bounded capability regression planning and in-process compiler API."""
 from dataclasses import dataclass
 from itertools import count
+from time import perf_counter_ns
 
 from .ir import (Edge, GoalIR, PlanIR, Step, contract_digest, established_checks,
                  full_binding, obligations, required_parameters)
@@ -86,6 +87,10 @@ class PlanningResult:
     support_requests: int = 0
     support_probes: int = 0
     support_preparations: int = 0
+    joint_requests: int = 0
+    joint_probes: int = 0
+    joint_fallbacks: int = 0
+    preprocessing_ns: int = 0
 
 
 class PlanningError(CompileError):
@@ -100,6 +105,17 @@ class SearchLimit(Exception):
 
 class PlanSizeLimit(SearchLimit):
     pass
+
+
+class LookaheadLimit(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Support:
+    height: int
+    type: TermType
+    named_fact: bool = False
 
 
 class Recipes:
@@ -160,6 +176,8 @@ def constrain_parameters(contract, parameters, env):
 
 
 class Search:
+    JOINT_PROBE_LIMIT = 128
+
     def __init__(self, registry, goal, grants, limits):
         self.goal, self.limits = goal, limits
         self.ids = count()
@@ -168,6 +186,8 @@ class Search:
         self.diagnostics = {}
         self.memo = {}
         self.support_requests = self.support_probes = self.support_preparations = 0
+        self.joint_requests = self.joint_probes = self.joint_fallbacks = 0
+        self.preprocessing_ns = 0
         self.support_index, self.support_bounds = {}, {}
         facts = sorted(
             ((p.name, TermType(p.type.name, tuple(self.fresh() if a == "?" else a for a in p.type.attrs)))
@@ -206,16 +226,16 @@ class Search:
 
     def outcome(self, status, plan=None, diagnostics=()):
         return PlanningResult(status, plan, self.visits, self.memo_hits, diagnostics,
-                              self.support_requests, self.support_probes, self.support_preparations)
+                              self.support_requests, self.support_probes, self.support_preparations,
+                              self.joint_requests, self.joint_probes, self.joint_fallbacks, self.preprocessing_ns)
 
     def support_signatures(self, name):
-        """Over-approximate possible producers with fresh, caller-independent terms."""
+        """Keep named fact variables and reusable templates for producer shapes."""
         signatures = []
         for _, fact in self.facts.get(name, ()):
             self.tick()
             self.support_preparations += 1
-            attrs = tuple(Var(-i - 1) if isinstance(a, Var) else a for i, a in enumerate(fact.attrs))
-            signatures.append((0, TermType(name, attrs)))
+            signatures.append(Support(0, fact, named_fact=True))
         for candidate in self.producers.get(name, ()):
             self.tick()
             self.support_preparations += 1
@@ -232,8 +252,13 @@ class Search:
             output = instantiate(cap.output.type, parameters)
             attrs = tuple(resolve(a, env) for a in output.attrs)
             height = 1 + max((self.heights[kind] for kind in input_names), default=0)
-            signatures.append((height, TermType(name, attrs)))
-        return tuple(sorted(signatures, key=lambda entry: entry[0]))
+            signatures.append(Support(height, TermType(name, attrs)))
+        return tuple(sorted(signatures, key=lambda entry: entry.height))
+
+    def signatures(self, name):
+        if name not in self.support_index:
+            self.support_index[name] = self.support_signatures(name)
+        return self.support_index[name]
 
     def support_height(self, port, env):
         """Return a relaxed height lower bound, or None for a proved conflict."""
@@ -244,26 +269,86 @@ class Search:
                       for a in resolved)
         target = TermType(port.name, attrs)
         if target not in self.support_bounds:
-            if port.name not in self.support_index:
-                self.support_index[port.name] = self.support_signatures(port.name)
             bound = None
-            for height, available in self.support_index[port.name]:
+            for option in self.signatures(port.name):
                 self.tick()
                 self.support_probes += 1
+                available = option.type
+                if option.named_fact:
+                    # The unary probe is independent of other occurrences.
+                    attrs = tuple(Var(-i - 1) if isinstance(a, Var) else a
+                                  for i, a in enumerate(available.attrs))
+                    available = TermType(port.name, attrs)
                 try:
                     unify_types(target, available, {})
                 except CompileError:
                     continue
-                bound = height
+                bound = option.height
                 break
             self.support_bounds[target] = bound
         return self.support_bounds[target]
 
-    def supports_remaining(self, ports, env, depth):
+    def joint_support(self, ports, env, depth):
+        """Refute inconsistent local options without committing hypothetical bindings."""
+        self.joint_requests += 1
+        request_start = self.joint_probes
         cutoff = False
-        for port in ports:
-            if not port.attrs:
-                continue
+
+        def probe(port, actual, bindings):
+            if self.joint_probes - request_start >= self.JOINT_PROBE_LIMIT:
+                raise LookaheadLimit
+            self.tick()
+            self.joint_probes += 1
+            return unify_types(port, actual, bindings)
+
+        def has_assignment(domains, index, bindings):
+            if index == len(domains):
+                return True
+            port, options = domains[index]
+            for actual in options:
+                try:
+                    updated = probe(port, actual, bindings)
+                except CompileError:
+                    continue
+                if has_assignment(domains, index + 1, updated):
+                    return True
+            return False
+
+        try:
+            domains = []
+            for port in ports:
+                options = []
+                for option in self.signatures(port.name):
+                    # Every derived occurrence gets independent abstract variables.
+                    actual = option.type
+                    if not option.named_fact:
+                        aliases = {a: self.fresh() for a in dict.fromkeys(actual.attrs) if isinstance(a, Var)}
+                        actual = TermType(actual.name, tuple(aliases.get(a, a) for a in actual.attrs))
+                    try:
+                        probe(port, actual, env)
+                    except CompileError:
+                        continue
+                    if option.height > depth:
+                        cutoff = True
+                    else:
+                        options.append(actual)
+                domains.append((port, options))
+            domains.sort(key=lambda entry: len(entry[1]))
+            if has_assignment(domains, 0, env):
+                return True
+        except LookaheadLimit:
+            self.joint_fallbacks += 1
+            return True
+        if cutoff:
+            self.cutoff = True
+        else:
+            self.note("no joint support under shared fact and attribute bindings")
+        return False
+
+    def supports_remaining(self, ports, env, depth):
+        attributed = tuple(port for port in ports if port.attrs)
+        cutoff = False
+        for port in attributed:
             height = self.support_height(port, env)
             if height is None:
                 attrs = tuple(resolve(a, env) for a in port.attrs)
@@ -272,7 +357,8 @@ class Search:
             cutoff |= height > depth
         if cutoff:
             self.cutoff = True
-        return not cutoff
+            return False
+        return not attributed or self.joint_support(attributed, env, depth)
 
     def match(self, target, env, depth):
         self.tick()
@@ -404,13 +490,16 @@ class PlanBuilder:
 def solve_goal(program: Program, host: Host, grants: frozenset[str], goal_name=None,
                *, limits=SearchLimits()) -> PlanningResult:
     """Decide SAT/UNSAT or report a resource/fragment cutoff as UNKNOWN."""
+    preprocessing_start = perf_counter_ns()
     grants = frozenset(grants)
     registry, goal = lower(program, host, goal_name)
     if (sum(map(len, registry.producers.values())) > limits.max_contracts
             or len(goal.givens) > limits.max_facts or len(registry.types) > limits.max_types):
-        return PlanningResult("UNKNOWN", None, 0, 0, ("catalog or fact count exceeds search limits",))
+        return PlanningResult("UNKNOWN", None, 0, 0, ("catalog or fact count exceeds search limits",),
+                              preprocessing_ns=perf_counter_ns() - preprocessing_start)
 
     search = Search(registry, goal, grants, limits)
+    search.preprocessing_ns = perf_counter_ns() - preprocessing_start
     start_depth = search.heights.get(goal.output.name)
     if start_depth is None:
         return search.outcome("UNSAT", diagnostics=(f"dependency cycle or no producer reachable for {goal.output}",

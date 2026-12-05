@@ -82,6 +82,18 @@ beyond their nominal minimum height. This relaxation can reject a branch
 when no signature is compatible. A compatible signature supplies only a
 possible source and a height lower bound.
 
+The planner also checks joint support for the remaining attributed ports.
+Its finite variables are port choices from these relaxed source domains.
+A named dynamic given retains the same attribute variables wherever it
+appears. Repeated compatible uses are legal. Each potential derived
+occurrence uses fresh output variables and imposes no extra equality on
+other occurrences. Domains are initially filtered under the current
+unification environment. The local test tries smaller domains first and
+checks combinations under a shared trial environment. If no joint
+assignment exists and no compatible source was deferred by height, it
+can discard the branch. Missing information about a derived source's
+inputs is left relaxed. Trial bindings are discarded after lookahead.
+
 The planner continues to unify actual choices and backtrack in declared
 input order. It preserves the identities of named facts and the occurrence
 of each independent read. Compatible concrete facts precede facts with
@@ -98,11 +110,14 @@ The default bounds are 128 visible types, 128 givens, 512 visible capability
 contracts, 16 input ports per contract, 24 units of capability dependency
 height, 8,000 search visits and 4,096 emitted steps. The visit counter
 retains charges for match entries, relevant fact or candidate inspections
-and yielded memoized recipes. It charges one additional visit per relaxed
-signature preparation and per compatibility probe. `check` exposes
-`support_preparations`, `support_probes` and `support_requests`. Requests
-include cached lookups. The bounds cached by normalized signature are scoped
-to one solve. Height and resource cutoffs produce `UNKNOWN`. A cycle without a reachable
+and yielded memoized recipes. It also charges signature preparation, unary
+compatibility probes and joint probes. `check` exposes `support_preparations`,
+`support_probes`, `support_requests`, `joint_requests`, `joint_probes` and
+`joint_fallbacks`. Cached unary requests use no extra probe. The bounds are
+scoped to one solve. Each joint check has a local cap of 128 probes. Reaching
+it resumes ordinary search without a refutation. Reaching the global search
+budget or leaving possible support beyond the height limit yields `UNKNOWN`
+unless a checked plan has already been found. A cycle without a reachable
 nominal base can be rejected by the relaxation. Other recursive dependencies
 are explored to the stated height and may remain undecided. Ground monomorphic
 dependency cones can replay recipes within one search height. Generic and
@@ -140,34 +155,51 @@ proof of observational equivalence. Plans use a fixed execution graph.
 
 ## Evidence
 
-Execution keeps four concepts separate.
+Execution keeps execution dependency, complete provenance, semantic
+identity, scoped assertions and evidence transfer separate.
 
 - **Execution Dependency** records the actual incoming edges and adapter
   invocation. Authority and execution order come from the checked plan.
 - **Value Provenance** combines the roots and completeness of every input
   conservatively, plus the registered roots of a direct observation. A
   caller-provided fact or unregistered observation carries unknown lineage.
-  A projection, a local assertion or a copy cannot discard those deps or
-  make an incomplete whole value complete.
+  A projection, a local assertion or a copy cannot discard those
+  dependencies or make an incomplete whole value complete.
+- **Semantic Identity** consists of a nominal type and a versioned
+  representation with an optional stable field identifier. The trusted
+  host declares the output representation of the selected implementation.
+  An unregistered text value has no established representation identity.
+  A decimal without an override has the canonical decimal representation
+  of its nominal type.
 - **Scoped Assertion** names the original subject and rule, its exact
-  typed value including attributes and decimal or text payload, its
-  supporting dependencies and roots, and its conclusion. It also identifies
-  the current value and the whole or field boundary to which the claim applies.
-- **Evidence Projection** associates a verified source assertion with a
-  declared output field after checking the actual values and business scope.
-  The original typed subject and support remain intact. An `unchanged`
-  copy transfers the existing boundary. A field-only assertion cannot
-  serve as a whole-input claim for a subsequent projection. Legacy
-  validators that omit the field name retain a field-only boundary.
+  typed value and semantic identity, its supporting dependencies and roots,
+  and its conclusion. The current application identifies the actual
+  target value, representation, field boundary and extracted field value.
+- **Evidence Transfer** requires a checked link between applications.
+  On a pure step, `unchanged` verifies payload and attribute equality.
+  With the same known semantic representation, it can preserve the input
+  assertion's boundary and field reading. Across nominal types or
+  representation versions, the host must register a correspondence for
+  the selected implementation and input port. The runtime checks both
+  endpoint identities, equal dimension order and actual scope, and exact
+  scalar equality of the declared whole or extracted field endpoints.
+  A field reader returns finite decimal or text. A field application can
+  move only to a declared field, so it cannot become a whole-value claim.
+  Each transfer preserves the original assertion and records the checked
+  endpoints and adapter. The legacy boolean projection registers no
+  semantic field identity and reports an unverified check.
 
 An independent reconciliation requires successful equality and a distinct
 primary value anchor established by the sole checked `unchanged` input on a
 pure step. It compares that anchor's complete value provenance with a direct
-reference observation. Both sides need complete, nonempty and disjoint
-registered root sets. The resulting whole-value assertion is about the
-compared value. Its narrower logical support never replaces the output's
-conservative value provenance. A failed or unavailable field validator
-carries no assertion to its target.
+reference observation. Both comparisons require the same known whole
+semantic identity or an explicit checked whole-value correspondence.
+Both sides need complete, nonempty and disjoint registered root sets. The
+resulting assertion is about the compared value. Its logical support
+does not replace the output's complete dependency provenance. Host readers
+and legacy validators that raise ordinary execution exceptions produce
+an unverified check at the callback boundary. A failed or unavailable
+correspondence creates no target assertion.
 
 `whole_verification` summarizes only whole-value reconciliation assertions.
 Field reconciliation results are in the assertion records. The compatible
@@ -179,11 +211,11 @@ that summary. A field-only `VERIFIED` states the status of those fields.
 
 - 类型统一使用名义类型与属性原子。未知事实共享同名事实的运行时绑定。
   合法恒假条件只淘汰所属候选。语法错误和非法目录声明仍报错。
-- 规划按依赖高度搜索。展开输入组合前，以当前绑定对剩余端口做相容签名检查。
-  已证实无支持或完整穷尽可报告 `UNSAT`。动态条件保持可能，资源或范围截断为
-  `UNKNOWN`。存在受检计划为 `SAT`，运行时仍核验事实、权限和契约。
+- 规划按依赖高度搜索。剩余端口在共享试探绑定中检查联合支持。同名事实保持同一
+  组变量，相容时允许多次引用。独立读取和其他推导候选使用彼此独立的抽象变量。
+  局部检查用尽配额时回到原搜索，总预算或深度截断为 `UNKNOWN`。
 - 求解配方可缓存。执行复用还要求宿主认可确定性、绑定完整、权限环境一致、
   传递依赖可复用。独立读取各执行一次。
-- 完整值保留全部输入谱系。局部投影和精确复制只能延续已核验的断言边界。
-  全文状态由 `whole_verification` 表示，字段断言单独记录原始类型、业务范围、
-  实际验证值及来源。来源登记用于虚构实验，真实数据的真实性与独立性仍需验证。
+- 完整值保留全部输入谱系。证据身份包括名义类型、带版本的表示及字段标识。
+  精确复制只有在语义身份一致时才可沿用断言。跨类型或版本需要宿主注册的对应关系，
+  并核对实际字段值和业务范围。字段断言保留原始依据与迁移链，全文状态单列。

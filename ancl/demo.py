@@ -6,7 +6,7 @@ from decimal import Context, Decimal, Inexact, localcontext
 from importlib.resources import files
 
 from .core import Host, Implementation, Value
-from .evidence import FieldProjection
+from .evidence import EvidenceMapping, SemanticIdentity
 from .syntax import parse
 
 
@@ -65,12 +65,21 @@ def format_report(checked):
                  f"{org} {period} {basis} {currency} surplus={checked.payload:.2f}")
 
 
-def report_preserves_surplus(checked, report):
+def read_report_surplus(report):
     fields = report.payload.split()
-    if len(fields) != 5 or tuple(fields[:4]) != checked.attrs or report.attrs != checked.attrs:
-        return False
+    if len(fields) != 5 or tuple(fields[:4]) != report.attrs:
+        raise ValueError("report scope and layout mismatch")
     amount = re.fullmatch(r"surplus=(-?[0-9]+\.[0-9]{2})", fields[4])
-    return amount is not None and Decimal(amount[1]) == checked.payload
+    if amount is None:
+        raise ValueError("report surplus field is missing or malformed")
+    return Decimal(amount[1])
+
+
+def report_preserves_surplus(checked, report):
+    try:
+        return report.attrs == checked.attrs and read_report_surplus(report) == checked.payload
+    except ValueError:
+        return False
 
 
 def service_capacity(staff, rooms):
@@ -115,5 +124,15 @@ def demo(*, fault=None):
             impl = Implementation(binding.implementation, contract, adapter, source,
                                   deterministic=contract.effect == "pure")
             implementations[impl.id] = impl
+    checked = SemanticIdentity.decimal("CheckedSurplus")
+    report = SemanticIdentity("Report", "finance.quarterly-report")
     return Host(catalogs, implementations, SOURCE_ORIGINS,
-                {"finance.format": FieldProjection("checked", "surplus", report_preserves_surplus)})
+                representations={"finance.format": report},
+                evidence_mappings={
+                    "finance.reconcile": (
+                        EvidenceMapping("surplus", SemanticIdentity.decimal("Surplus"), checked),
+                        EvidenceMapping("reference", SemanticIdentity.decimal("Reference"), checked),
+                    ),
+                    "finance.format": (EvidenceMapping("checked", checked, replace(report, field="surplus"),
+                                                       read_target=read_report_surplus),),
+                })

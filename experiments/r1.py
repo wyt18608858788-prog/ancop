@@ -86,16 +86,16 @@ def search_probes(solver=solve_goal, *, baseline=False):
     return result
 
 
-def baseline_solver():
+def baseline_solver(base=R1_BASE):
     # Read the fixed compiler source in memory. Both versions use the same
     # unchanged ANCL syntax, registry lowering and Plan Checker.
     root = Path(__file__).resolve().parents[1]
     source = subprocess.check_output(
-        ["git", "show", f"{R1_BASE}:ancl/core.py"], cwd=root, text=True, encoding="utf-8"
+        ["git", "show", f"{base}:ancl/core.py"], cwd=root, text=True, encoding="utf-8"
     )
     module = ModuleType("ancl._experiment_r1_base")
     sys.modules[module.__name__] = module
-    exec(compile(source, f"{R1_BASE}:ancl/core.py", "exec"), module.__dict__)
+    exec(compile(source, f"{base}:ancl/core.py", "exec"), module.__dict__)
     return module.solve_goal
 
 

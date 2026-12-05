@@ -83,7 +83,8 @@ def main(argv=None):
                       "steps": len(plan.steps), "runtime_checks": len(plan.checks), "visits": planning.visits,
                       "memo_hits": planning.memo_hits, "support_requests": planning.support_requests,
                       "support_preparations": planning.support_preparations,
-                      "support_probes": planning.support_probes}
+                      "support_probes": planning.support_probes, "joint_requests": planning.joint_requests,
+                      "joint_probes": planning.joint_probes, "joint_fallbacks": planning.joint_fallbacks}
         elif args.command == "compile":
             result = plan
         else:
