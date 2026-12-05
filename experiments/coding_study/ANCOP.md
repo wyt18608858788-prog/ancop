@@ -1,7 +1,8 @@
 # Using ANCOP in this workspace
 
-Run `python -B ancop_example.py` from the workspace root for one synthetic
-stock count. The example uses the same adapter and engine as your service.
+Run `python3 -B ancop_example.py` from the workspace root on Linux or WSL for
+one synthetic stock count. The example uses the same adapter and engine as
+your service.
 
 - `CAPABILITIES.ancl` is a catalog of types, scoped input/output ports,
   effects, permissions, and Python bindings. The adapter registers it as
