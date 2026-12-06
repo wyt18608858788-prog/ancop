@@ -1,0 +1,2 @@
+# Preserve the original line endings and hashes of sealed submissions.
+**/*.py -text
