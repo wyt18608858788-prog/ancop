@@ -1,25 +1,98 @@
 # ANCOP · AI-Native Capability-Oriented Programming
 
-ANCOP is an open research project initiated and maintained by ShengTai AI. It
-explores AI-native capability-oriented programming, semantic contracts, dynamic
-compilation, and verifiable execution. It asks whether
-programs that declare a goal, the meaning of their data, and constraints on
-permitted capabilities can produce execution plans that are easier to inspect,
-check independently, and adapt when implementations change. The research also
-asks where explicit orchestration remains simpler.
+**Make software creation accessible to everyone through AI.**
 
-ANCL, the AI-Native Capability Language, is the experimental language for these
-goals, capability contracts, constraints, and execution relationships. V0.2.1 is
-the first public research release and carries forward the technical implementation
-from the v0.2.0 research baseline. The Python prototype has been evaluated on
-bounded, synthetic cases.
+ANCOP is an open research project initiated and maintained by ShengTai AI.
+We are exploring a programming paradigm designed primarily for AI and machines:
+one in which AI can create, discover, invoke, compose, and adapt software
+capabilities to meet human needs. People should be able to describe the tools
+they need without having to become programmers.
 
-The prototype parses and resolves ANCL declarations, plans within explicit
-search bounds, and emits versioned Plan IR with typed bindings and check
-obligations. An independent plan checker validates the plan. The runtime
-enforces the supported effects and permissions, invokes registered implementations,
-and records provenance and scoped evidence. The same core runs synthetic finance,
-inventory, and service-capacity workflows.
+Rather than merely adding AI to existing software workflows, ANCOP asks how
+software itself can be designed for AI-native creation and use. Its goal is to
+combine reusable, industry-aware tools with individual customization, while
+preserving explicit semantics, constraints, and reliable execution.
+
+ANCL (AI-Native Capability Language) is the experimental language and semantic
+mechanism through which we investigate this vision. Existing programming
+languages, libraries, and systems can remain useful implementations of
+capabilities; ANCOP does not assume they must be replaced.
+
+[Join the discussion](https://github.com/wyt18608858788-prog/ancop/discussions) ·
+[Propose a use case or report a problem](https://github.com/wyt18608858788-prog/ancop/issues) ·
+[Contribution guide](CONTRIBUTING.md) ·
+[中文说明](#中文说明)
+
+## Our research principles
+
+- **AI-first:** evaluate language and capability design from the perspective of
+  AI learning, generation, discovery, composition, and modification.
+- **Explicit semantics:** distinguish business meaning, dimensions, constraints,
+  authority, and evidence rather than relying on names or numeric types alone.
+- **Standard foundations, personal tools:** reuse capabilities with clear
+  contracts and applicable industry standards, while allowing users to adapt
+  workflows, presentation, and business-specific extensions through AI.
+- **Practice-driven research:** build small working prototypes, test against real
+  needs using authorized data, investigate failures, and retain only useful
+  mechanisms. Correctness and practical value matter more than novelty or
+  token counts alone.
+- **Open collaboration:** welcome ideas, domain knowledge, use cases, code,
+  reproducible experiments, and criticism from anyone.
+
+## A future open tool ecosystem
+
+We envision an ANCOP Tool Store: an open catalog through which users and AI
+can discover, use, combine, and adapt reusable software tools. This is a
+research direction, not a currently available marketplace.
+
+A tool should be useful on its own and composable when its semantics,
+permissions, and contracts are compatible. Tools should document their inputs,
+outputs, supported scope, applicable standards and versions, limitations, and
+licenses. Users may customize or create new tools without silently changing
+the meaning of existing standard capabilities.
+
+We welcome contributors from healthcare, finance, education, surveying and
+geospatial work, business, science, public services, and other fields. Domain
+experts and ordinary users can contribute needs, examples, expected outcomes,
+and feedback even without programming experience. Developers can implement
+and improve tools, the ANCL language, compilers, planners, adapters, and
+verification methods. Shared contributions require appropriate authorization;
+private tools, data, and business software need not be made public.
+
+We intend to grow the tool ecosystem through useful, tested contributions
+rather than build a large marketplace before the underlying mechanisms have
+demonstrated value. See [CONTRIBUTING.md](CONTRIBUTING.md) for participation.
+
+## Current research status
+
+**Public release:** [v0.2.1](https://github.com/wyt18608858788-prog/ancop/releases/tag/v0.2.1)
+is an early research prototype, carrying forward the v0.2.0 technical baseline.
+The Python implementation parses and resolves ANCL declarations, plans within
+explicit search bounds, and emits versioned Plan IR with typed bindings and
+check obligations. An independent plan checker validates the plan. The
+runtime enforces supported effects and permissions, invokes registered
+implementations, and records provenance and scoped evidence. The same core runs
+synthetic finance, inventory, and service-capacity workflows.
+
+**Research progress (2026-12-05):** the independently reviewed 014/R1 research
+branch introduces a host-bound, named-dimension semantic goal API. In one
+matched OpenAI coding experiment on synthetic hospital finance, both Python
+and ANCOP deliveries passed 14/14 frozen business cases. The ANCOP delivery
+used the actual solver and runtime and contained 14 physical lines versus
+40 for Python. This conditional, single-task result does not establish a
+repeatable productivity advantage; direct Python remained faster at runtime.
+Follow-up work corrected order-dependent type conflicts, bounded the fixture's
+financial precision contract, and eliminated repeated parsing of an immutable
+catalog. The final branch passed 84/84 tests in independent validation.
+These results are on a separate research branch, not in the v0.2.1 release:
+[PR #6](https://github.com/wyt18608858788-prog/ancop/pull/6) ·
+[experimental record and reproduction](https://github.com/wyt18608858788-prog/ancop/blob/07c543a40600bd4e79804495fc37f4e3c91b32d6/experiments/semantic_finance/README.md).
+
+**Next research direction:** AI-native creation, discovery, composition, reuse,
+and customization of standard tools across successive software tasks. Tool
+Store infrastructure, broad industry interoperability, and production readiness
+remain future work. We use OpenAI models as an initial research reference
+while keeping core semantics and execution independent of any model provider.
 
 ## Walk through a quarterly finance goal
 
@@ -155,8 +228,10 @@ throughput have yet to be measured across representative workloads.
   The fixtures exercise scoped evidence transfer under those assumptions.
   Real-world data authenticity and production safety remain outside the
   evaluation.
-- LLM integration, production transactions, cross-system interoperability,
-  and an external capability ecosystem are future research directions.
+- The v0.2.1 release does not include the programmatic goal API or the later
+  model experiments. General LLM integration, production transactions,
+  cross-system interoperability, and an external capability ecosystem remain
+  future research directions.
 
 Read the [language specification](LANGUAGE.md) for declaration semantics,
 planning outcomes, IR, authority, and evidence. See [how to contribute](CONTRIBUTING.md)
@@ -172,14 +247,55 @@ licensed under the Apache License, Version 2.0 (SPDX `Apache-2.0`). [Full licens
 
 ## 中文说明
 
-ANCOP 是晟太人工智能科技（云南）有限公司（ShengTai AI）发起和维护的开放研究
-项目，研究能否从带业务
-语义的目标、能力契约与约束出发，动态生成可检查、可替换的执行计划。ANCL 是表达
-这些目标、契约、约束与执行关系的实验性语言。
+**让每个人都能借助 AI 创造自己需要的软件工具。**
 
-v0.2.1 是首次公开研究版本，沿用 v0.2.0 的科研实现。同一套规划、独立计划检查和
-运行核心处理虚构的财务、库存与服务容量场景。
-财务示例中的 `300.00` 验证只适用于报表的 `surplus` 字段及其已登记来源条件。
-有限实验的复现方法、适用范围与未验证命题见 [架构与实验记录](ARCHITECTURE.md)。
-欢迎提出可检验的研究假设、可复现反例和公平对照实验。本仓库获授权公开的 ANCOP
-项目材料采用 [Apache License 2.0](LICENSE)。
+ANCOP（AI 原生面向能力编程）是晟太人工智能科技（云南）有限公司（ShengTai AI）
+发起和维护的开放研究项目。我们不是在传统软件体系上简单增加 AI，而是从人工智能
+与机器的工作机制、复杂任务及未来软件生产方式出发，研究更适合 AI 学习、开发、
+发现、调用、组合和修改软件能力的编程范式。
+
+ANCL 是承载这一研究的实验性语言与语义机制。我们尊重并复用成熟语言及软件生态，
+不以取代它们为研究目标。正确性、简单性、效率和实际价值优先，不为追求新颖而增加
+复杂性。
+
+### 标准工具与个性化
+
+我们希望逐步建立开放的 ANCOP 软件工具生态（未来的 Tool Store）。工具应具有明确
+的业务语义、输入输出、适用范围、权限、契约和许可，并根据适用的行业标准进行设计。
+工具既能独立使用，也能在契约相容时自由组合。用户只需提出需求，AI 可以发现已有
+工具、组合能力、开发缺失功能，并进行个性化修改；不能在未明确说明的情况下改变
+标准业务含义。软件工具商店目前属于研究愿景，尚未作为正式产品发布。
+
+### 欢迎各行各业共同参与
+
+我们诚挚欢迎医疗、财务、教育、测绘、科研、办公、企业管理等各行业的开发者、
+研究人员、专业人员和普通用户参与 ANCOP 的设计和完善。
+
+即使不懂编程，也可以提出真实软件需求、业务规则、使用场景、预期结果和改进建议。
+开发者可以贡献标准工具、能力契约、适配器、ANCL 语言及编译执行机制；研究人员
+可以提出假设、复现实验和发现反例。我们希望每一项有价值的需求及工具贡献都能成为
+下一次创新的基础。用户的私有工具、业务软件与数据不必公开；共享内容须取得合法
+授权并遵守许可和隐私要求。
+
+通过 [GitHub Issues](https://github.com/wyt18608858788-prog/ancop/issues) 提交需求或问题，
+[Discussions](https://github.com/wyt18608858788-prog/ancop/discussions) 讨论设计与研究方向，
+通过 Pull Requests 贡献代码和文档。详见[贡献指南](CONTRIBUTING.md)。
+
+### 研究进展与边界
+
+v0.2.1 是首次公开研究版本，沿用 v0.2.0 的科研实现。规划、独立计划检查与运行核心
+已在虚构财务、库存与服务容量等有限场景中得到验证。014/R1 独立验收后的研究分支
+实现了具名多维语义接口；一次合成医院财务编程对照中，两组均通过 14/14 项冻结
+判据，ANCOP 的实际交付从 40 行缩短至 14 行。该结果不证明普遍的开发效率优势，
+直接 Python 的运行速度仍更快。R1 消除了类型判定顺序依赖，统一了实验金额契约，
+并减少重复目录解析，独立复跑 84/84 项测试通过。
+详细记录见 [PR #6](https://github.com/wyt18608858788-prog/ancop/pull/6) 和
+[014/R1 实验说明](https://github.com/wyt18608858788-prog/ancop/blob/07c543a40600bd4e79804495fc37f4e3c91b32d6/experiments/semantic_finance/README.md)。
+这些研究成果尚未并入 v0.2.1 正式公开版本。
+
+我们将在真实需求和可复现实验中不断发现不足、完善机制。当前以 OpenAI 模型作为
+首要实验参考，核心语义与执行不绑定特定模型。下一步重点研究工具创建、发现、组合、
+复用和个性化修改。有限实验不代表生产安全或普遍适用性，见
+[架构与实验记录](ARCHITECTURE.md)及[语言规范](LANGUAGE.md)。
+
+本仓库获授权公开的 ANCOP 项目材料采用 [Apache License 2.0](LICENSE)。
