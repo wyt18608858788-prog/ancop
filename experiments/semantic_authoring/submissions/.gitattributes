@@ -1,0 +1,2 @@
+# Preserve the original sealed bytes, including platform line endings.
+**/*.py -text
