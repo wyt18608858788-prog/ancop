@@ -133,15 +133,15 @@ def _dotted_name(value):
     return isinstance(value, str) and all(map(atom, value.split(".")))
 
 
-def check_ports(cap):
-    if not isinstance(cap.output, Port) or not atom(cap.output.name):
-        raise CompileError(f"{cap.name}: invalid output port name")
-    if (not isinstance(cap.inputs, tuple) or any(not isinstance(p, Port) or not atom(p.name) for p in cap.inputs)
-            or len(cap.inputs) > 16):
-        raise CompileError(f"{cap.name}: invalid input ports or more than 16 inputs")
-    inputs = index(cap.inputs, lambda port: port.name, "input port")
-    if cap.output.name in inputs:
-        raise CompileError(f"{cap.name}: conflicting output name {cap.output.name!r}")
+def check_ports(name, inputs, output):
+    if not isinstance(output, Port) or not atom(output.name):
+        raise CompileError(f"{name}: invalid output port name")
+    if (not isinstance(inputs, tuple) or any(not isinstance(p, Port) or not atom(p.name) for p in inputs)
+            or len(inputs) > 16):
+        raise CompileError(f"{name}: invalid input ports or more than 16 inputs")
+    inputs = index(inputs, lambda port: port.name, "input port")
+    if output.name in inputs:
+        raise CompileError(f"{name}: conflicting output name {output.name!r}")
     return inputs
 
 
@@ -162,7 +162,7 @@ def check_contract(cap, types):
             or (cap.effect != "pure" and cap.permission is None)
             or (cap.permission is not None and not _dotted_name(cap.permission))):
         raise CompileError(f"{cap.name}: invalid effect or permission")
-    inputs = check_ports(cap)
+    inputs = check_ports(cap.name, cap.inputs, cap.output)
     ports = (*cap.inputs, cap.output)
     for port in ports:
         check_type(port.type, types, cap.parameters)
