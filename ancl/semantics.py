@@ -45,6 +45,7 @@ class Host:
     projections: dict[str, FieldProjection | tuple[str, Callable[[Value, Value], bool]]] = field(default_factory=dict)
     representations: dict[str, SemanticIdentity] = field(default_factory=dict)
     evidence_mappings: dict[str, tuple[EvidenceMapping, ...]] = field(default_factory=dict)
+    capability_docs: dict[tuple[str, int], str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -190,7 +191,7 @@ def check_contract(cap, types):
             raise CompileError(f"{cap.name}: verification reference must share output dimensions and payload")
 
 
-def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalIR]:
+def build_registry(program: Program, host: Host) -> Registry:
     catalogs = select_catalogs(program.imports, host)
     modules = [*catalogs, program]
     types = compilation_types(catalogs, host, program.types)
@@ -219,6 +220,13 @@ def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalI
     for key, cap in sorted(contracts.items()):
         entry = Registered(cap, tuple(sorted(bound[key])))
         producers.setdefault(cap.output.type.name, []).append(entry)
+    return Registry(types, {t: tuple(entries) for t, entries in producers.items()},
+                    {key: tuple(sorted(names)) for key, names in declared.items()})
+
+
+def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalIR]:
+    registry = build_registry(program, host)
+    types = registry.types
     for port in index(program.givens, lambda p: p.name, "given").values():
         if not atom(port.name):
             raise CompileError(f"invalid given name: {port.name!r}")
@@ -237,16 +245,21 @@ def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalI
     if goal_name not in goals:
         raise CompileError("select an existing goal with --goal (required for multiple goals)")
     goal = goals[goal_name]
-    registry = Registry(types, {t: tuple(entries) for t, entries in producers.items()},
-                        {key: tuple(sorted(names)) for key, names in declared.items()})
     return registry, GoalIR(goal.name, goal.output, frozenset(goal.allow), program.givens)
 
 
-def check_access(cap, goal, grants, error):
-    if cap.effect not in EXECUTABLE_EFFECTS or cap.effect not in goal.allow:
-        raise error(f"{cap.name}@{cap.version}: effect {cap.effect} is not executable/allowed")
+def access_denial(cap, allow, grants):
+    if cap.effect not in EXECUTABLE_EFFECTS or cap.effect not in allow:
+        return f"{cap.name}@{cap.version}: effect {cap.effect} is not executable/allowed"
     if cap.permission and cap.permission not in grants:
-        raise error(f"{cap.name}@{cap.version}: missing permission {cap.permission}")
+        return f"{cap.name}@{cap.version}: missing permission {cap.permission}"
+    return None
+
+
+def check_access(cap, goal, grants, error):
+    denial = access_denial(cap, goal.allow, grants)
+    if denial is not None:
+        raise error(denial)
 
 
 def deterministic_binding(candidate, host):

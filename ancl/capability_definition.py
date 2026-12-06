@@ -4,7 +4,7 @@ import __future__
 import ast
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from inspect import CO_ASYNC_GENERATOR, CO_COROUTINE, CO_GENERATOR, Parameter, signature
+from inspect import CO_ASYNC_GENERATOR, CO_COROUTINE, CO_GENERATOR, Parameter, getdoc, signature
 from types import FunctionType
 
 from .semantic import Resolver
@@ -90,6 +90,7 @@ class _Catalog:
     name: str
     program: Program
     implementations: tuple[Implementation, ...]
+    docs: tuple[tuple[tuple[str, int], str], ...]
 
     def register(self, resolver: Resolver) -> Resolver:
         """Attach to one host without changing its grants, effects or limits."""
@@ -101,7 +102,8 @@ class _Catalog:
                 raise CompileError(f"implementation already registered: {implementation.id}")
             implementations[implementation.id] = implementation
         host = replace(resolver.host, catalogs={**resolver.host.catalogs, self.name: self.program},
-                       implementations=implementations)
+                       implementations=implementations,
+                       capability_docs={**resolver.host.capability_docs, **dict(self.docs)})
         return replace(resolver, host=host, catalogs=(*resolver.catalogs, self.name))
 
 
@@ -116,4 +118,5 @@ def build_catalog(name: str, *definitions: _Definition, types=()) -> _Catalog:
     implementations = tuple(item._implementation(f"{name}.{cap}.v{version}") for (cap, version), item in items.items())
     bindings = tuple(Binding(impl.contract.name, impl.contract.version, impl.id) for impl in implementations)
     program = Program((), types, tuple(item.contract for item in definitions), bindings, (), ())
-    return _Catalog(name, program, implementations)
+    docs = tuple((key, doc) for key, item in items.items() if (doc := getdoc(item.function)))
+    return _Catalog(name, program, implementations, docs)
