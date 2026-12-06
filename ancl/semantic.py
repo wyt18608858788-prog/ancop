@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from .core import PlanningResult, SearchLimits, run, solve_goal
 from .runtime import Execution
 from .semantics import EXECUTABLE_EFFECTS, CompileError, Host, compilation_types, select_catalogs
-from .syntax import TOKEN, Goal, Program, TypeRef
+from .syntax import Goal, Program, TypeRef, atom
 
 
 @dataclass(frozen=True)
@@ -52,8 +52,7 @@ class Resolver:
             raise CompileError(f"{target}: missing dimensions {sorted(missing)}; unexpected dimensions {sorted(extra)}")
         attrs = tuple(scope[role] for role in decl.dimensions)
         for role, attr in zip(decl.dimensions, attrs):
-            match = TOKEN.fullmatch(attr) if isinstance(attr, str) else None
-            if match is None or match.lastgroup != "id":
+            if not atom(attr):
                 raise CompileError(f"{role}: expected a concrete ANCL atom, got {attr!r}")
         goal = Goal("resolved", TypeRef(decl.name, attrs), tuple(sorted(self.allow)), "registry", "auto")
         return Program(self.catalogs, (), (), (), (), (goal,))

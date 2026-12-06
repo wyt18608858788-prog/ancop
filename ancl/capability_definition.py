@@ -7,14 +7,9 @@ from dataclasses import dataclass, replace
 from inspect import CO_ASYNC_GENERATOR, CO_COROUTINE, CO_GENERATOR, Parameter, signature
 from types import FunctionType
 
-from .ir import atom
 from .semantic import Resolver
-from .semantics import CompileError, Implementation, Value, index
-from .syntax import Binding, Capability, Condition, Parser, Port, Program, SyntaxErrorANCL, TypeDecl, TypeRef
-
-
-def _identifier(value):
-    return isinstance(value, str) and atom(value)
+from .semantics import CompileError, Implementation, RuntimeErrorANCL, Value, check_ports, check_type_declaration, index
+from .syntax import Binding, Capability, Condition, Parser, Port, Program, SyntaxErrorANCL, TypeRef, atom, valid_version
 
 
 def _port_type(annotation, where) -> TypeRef:
@@ -46,18 +41,24 @@ class _Definition:
             result = self.function(**inputs)
             if isinstance(result, Value):
                 return result  # Runtime independently validates the original value.
-            attrs = tuple(parameters[term[1:]] if term.startswith("$") else term for term in output.attrs)
+            try:
+                attrs = tuple(parameters[term[1:]] if term.startswith("$") else term for term in output.attrs)
+            except KeyError as error:
+                raise RuntimeErrorANCL(f"unbound output parameter ${error.args[0]} for {output}. "
+                                       "Return a Value with its actual attributes.") from None
             return Value(output.name, attrs, result)
 
         return Implementation(identifier, self.contract, call)
 
 
-def capability(name: str, *, version: int, effect: str, requires=(), verifies=()):
+def capability(name: str, *, version: int, effect: str, output_name: str = "result", requires=(), verifies=()):
     """Declare one pure, single-output capability without registering it."""
-    if not _identifier(name) or type(version) is not int or not 1 <= version <= 999_999_999:
+    if not atom(name) or not valid_version(version):
         raise CompileError("expected an ANCL capability name and a positive version of up to nine digits")
     if effect != "pure":
         raise CompileError("Python capability definitions support only the pure effect")
+    if not atom(output_name):
+        raise CompileError(f"{name}: invalid output port name {output_name!r}")
     requires, verifies = tuple(requires), tuple(verifies)
     if not all(isinstance(item, Condition) for item in (*requires, *verifies)):
         raise CompileError("requires and verifies must use explicit ANCL Condition objects")
@@ -71,13 +72,14 @@ def capability(name: str, *, version: int, effect: str, requires=(), verifies=()
             raise CompileError(f"{name}: expected a synchronous single-result function")
         spec = signature(function, follow_wrapped=False, eval_str=False)
         if any(p.kind not in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
-               or p.default is not Parameter.empty or not _identifier(p.name) for p in spec.parameters.values()):
+               or p.default is not Parameter.empty for p in spec.parameters.values()):
             raise CompileError(f"{name}: inputs must be required named parameters")
         inputs = tuple(Port(p.name, _port_type(p.annotation, f"{name}.{p.name}")) for p in spec.parameters.values())
-        output = Port("result", _port_type(spec.return_annotation, f"{name}.result"))
+        output = Port(output_name, _port_type(spec.return_annotation, f"{name}.{output_name}"))
         parameters = tuple(dict.fromkeys(term[1:] for port in (output, *inputs) for term in port.type.attrs
                                          if term.startswith("$")))
         contract = Capability(name, version, parameters, inputs, output, effect, None, requires, verifies)
+        check_ports(contract)
         return _Definition(contract, function)
 
     return declare
@@ -105,12 +107,11 @@ class _Catalog:
 
 def build_catalog(name: str, *definitions: _Definition, types=()) -> _Catalog:
     """Prepare immutable declarations and bindings once, independently of host data."""
-    if not _identifier(name) or not all(isinstance(item, _Definition) for item in definitions):
+    if not atom(name) or not all(isinstance(item, _Definition) for item in definitions):
         raise CompileError("expected a catalog identifier and explicit capability definitions")
     types = tuple(types)
-    if any(not isinstance(decl, TypeDecl) or not _identifier(decl.name) or not isinstance(decl.dimensions, tuple)
-           or not all(map(_identifier, decl.dimensions)) for decl in types):
-        raise CompileError("expected TypeDecl objects with ANCL type and dimension names")
+    for decl in types:
+        check_type_declaration(decl)
     items = index(definitions, lambda item: item.contract.key, "contract")
     implementations = tuple(item._implementation(f"{name}.{cap}.v{version}") for (cap, version), item in items.items())
     bindings = tuple(Binding(impl.contract.name, impl.contract.version, impl.id) for impl in implementations)

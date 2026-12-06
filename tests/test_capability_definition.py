@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from ancl.capability_definition import build_catalog, capability
 from ancl.checker import check_plan
-from ancl.core import compile_goal, run
+from ancl.core import compile_goal, run, solve_goal
 from ancl.semantic import Resolver
-from ancl.semantics import CompileError, Host, RuntimeErrorANCL, Value
-from ancl.syntax import Condition, TypeDecl, parse
+from ancl.semantics import CompileError, Host, Implementation, RuntimeErrorANCL, Value
+from ancl.syntax import Condition, SyntaxErrorANCL, TypeDecl, TypeRef, parse
 from experiments.standard_tools.data import DEFAULT, DIMENSIONS, fixture
 from experiments.unified_definition import finance
 from experiments.unified_definition.inventory import inventory_summary
@@ -157,3 +157,140 @@ class CapabilityDefinitionTests(unittest.TestCase):
         self.assertEqual([step.contract.name for step in with_access.planning.plan.steps],
                          ["ReadOnHand", "ReadReserved", "CountAvailable", "DescribeStock"])
         self.assertEqual(inventory_summary(set()).status, "UNSAT")
+
+    def test_equality_classification_is_shared_by_text_ast_resolver_and_checker(self):
+        template = """type Flag<Site>: text;
+            capability Choose<S>@1 {{
+                input {{}}
+                output result: Flag<$S>;
+                effect: pure;
+                require {};
+            }}
+            implement Choose@1 = test.choose;
+            goal G {{ output: Flag<East>; allow: pure; resolve: registry; compose: auto; }}"""
+        grants = frozenset()
+
+        def native_host(program):
+            contract, = program.capabilities
+            return Host({}, {"test.choose": Implementation("test.choose", contract, lambda *_: None)})
+
+        source = parse(template.format("$S == East"))
+        plan = compile_goal(source, native_host(source), grants)
+        for right, expected in (("East", "SAT"), ("West", "UNSAT")):
+            with self.subTest(right=right):
+                text = parse(template.format(f"$S == {right}"))
+                self.assertEqual(solve_goal(text, native_host(text), grants).status, expected)
+                wrong = Condition("==", ("$S", right))
+
+                @capability("Choose", version=1, effect="pure", requires=(wrong,))
+                def choose() -> "Flag<$S>":
+                    return "yes"
+
+                catalog = build_catalog("choose", choose, types=source.types)
+                resolver = catalog.register(Resolver(Host({}, {}), (), grants))
+                self.assertEqual(resolver.resolve("Flag", scope={"Site": "East"}).status, expected)
+
+        with self.assertRaises(SyntaxErrorANCL):
+            parse(template.format("invalid-atom == invalid-atom"))
+        with self.assertRaisesRegex(CompileError, "attribute requirement"):
+            unknown = parse(template.format("$Other == East"))
+            solve_goal(unknown, native_host(unknown), grants)
+        invalid = (Condition("==", ("invalid-atom", "invalid-atom")), Condition("==", ("$Other", "East")),
+                   Condition("==", ("?", "?")), Condition("==", ("East",)), Condition("==", (42, "East")),
+                   Condition("==", ["East", "East"]))
+        for condition in invalid:
+            with self.subTest(condition=repr(condition)):
+                malformed = replace(source.capabilities[0], requires=(condition,))
+                direct = replace(source, capabilities=(malformed,))
+                with self.assertRaisesRegex(CompileError, "(?:attribute )?requirement"):
+                    solve_goal(direct, native_host(direct), grants)
+                with self.assertRaisesRegex(RuntimeErrorANCL, "(?:attribute )?requirement"):
+                    check_plan(replace(plan, source=direct), native_host(direct), grants)
+
+                @capability("Choose", version=1, effect="pure", requires=(condition,))
+                def invalid_choice() -> "Flag<$S>":
+                    return "yes"
+
+                catalog = build_catalog("choose", invalid_choice, types=source.types)
+                resolver = catalog.register(Resolver(Host({}, {}), (), grants))
+                with self.assertRaisesRegex(CompileError, "(?:attribute )?requirement"):
+                    resolver.resolve("Flag", scope={"Site": "East"})
+
+    def test_structured_type_references_cannot_bypass_atom_rules(self):
+        source = parse("""type Flag<Site>: text; given supplied: Flag<?>;
+            goal G { output: Flag<East>; allow: pure; resolve: registry; compose: auto; }""")
+        host = Host({}, {})
+        for attr in ("not-an-atom", "?3", "$Unknown", None):
+            with self.subTest(attr=attr), self.assertRaisesRegex(CompileError, "invalid attribute"):
+                goal = replace(source.goals[0], output=TypeRef("Flag", (attr,)))
+                solve_goal(replace(source, goals=(goal,)), host, frozenset())
+        with self.assertRaisesRegex(CompileError, "invalid attribute"):
+            given = replace(source.givens[0], type=TypeRef("Flag", ("?3",)))
+            solve_goal(replace(source, givens=(given,)), host, frozenset())
+        for decl in (TypeDecl("bad-type", ("Site",), "text"), TypeDecl("Flag", ("bad-dimension",), "text")):
+            with self.subTest(decl=decl), self.assertRaisesRegex(CompileError, "invalid type|invalid dimensions"):
+                solve_goal(replace(source, types=(decl,)), host, frozenset())
+
+    def test_output_name_uses_real_ports_for_requirements_and_verifications(self):
+        self.assertEqual(double.contract.output.name, "result")
+
+        def transform(result: "Raw<$S>") -> "Doubled<$S>":
+            return result.payload
+
+        with self.assertRaisesRegex(CompileError, "conflicting output name.*result"):
+            capability("Transform", version=1, effect="pure")(transform)
+        with self.assertRaisesRegex(CompileError, "invalid output port name"):
+            capability("Transform", version=1, effect="pure", output_name="bad-name")(transform)
+        good = capability("Transform", version=1, effect="pure", output_name="value",
+                          requires=(Condition("nonnegative", ("result",)),),
+                          verifies=(Condition("unchanged", ("value", "result")),))(transform)
+        start = Resolver(Host({}, {}), (), frozenset())
+        source = parse("""use tools; given amount: Raw<East>;
+            goal G { output: Doubled<East>; allow: pure; resolve: registry; compose: auto; }""")
+        resolver = build_catalog("tools", good, types=(RAW, DOUBLED)).register(start)
+        plan = compile_goal(source, resolver.host, resolver.grants)
+        value = Value("Raw", ("East",), Decimal(3))
+        result = run(plan, resolver.host, resolver.grants, facts={"amount": value})
+        self.assertEqual(result.result, Value("Doubled", ("East",), Decimal(3)))
+        with self.assertRaisesRegex(RuntimeErrorANCL, r"nonnegative\(result\)"):
+            run(plan, resolver.host, resolver.grants, facts={"amount": replace(value, payload=Decimal(-3))})
+        adapter = resolver.host.implementations[plan.steps[0].implementation]
+        altered = replace(adapter, call=lambda *_: replace(result.result, payload=Decimal(4)))
+        altered_host = replace(resolver.host, implementations={adapter.id: altered})
+        with self.assertRaisesRegex(RuntimeErrorANCL, r"verification unchanged\(value, result\) failed"):
+            run(plan, altered_host, resolver.grants, facts={"amount": value})
+        for clause, condition in (("verifies", Condition("unchanged", ("result", "value"))),
+                                  ("requires", Condition("nonnegative", ("value",)))):
+            bad = capability("Transform", version=1, effect="pure", output_name="value", **{clause: (condition,)})(transform)
+            invalid = build_catalog("tools", bad, types=(RAW, DOUBLED)).register(start)
+            with self.subTest(clause=clause), self.assertRaisesRegex(CompileError, "invalid (requirement|verification)"):
+                compile_goal(source, invalid.host, invalid.grants)
+
+    def test_unbound_output_requires_value_only_when_runtime_must_supply_the_attribute(self):
+        def observe(calculation: "Raw<$S>") -> "Summary":
+            return f"{calculation.attrs[0]}:{calculation.payload}"
+
+        display = capability("Observe", version=1, effect="pure")(observe)
+        for output in (Decimal(3), Value("Raw", ("East",), Decimal(3)), Value("Raw", ("bad-site",), Decimal(3))):
+            @capability("Offer", version=1, effect="pure")
+            def offer() -> "Raw<$S>":
+                return output
+
+            resolver = build_catalog("tools", offer, display, types=(RAW, SUMMARY)).register(
+                Resolver(Host({}, {}), (), frozenset()))
+            goal = resolver.goal("Summary", scope={})
+            outcome = solve_goal(goal, resolver.host, resolver.grants)
+            self.assertEqual(outcome.status, "SAT")
+            self.assertTrue(outcome.plan.steps[0].output.attrs[0].startswith("?"))
+            if isinstance(output, Decimal):
+                with self.assertRaisesRegex(RuntimeErrorANCL, r"unbound output parameter \$S.*Return a Value"):
+                    run(outcome.plan, resolver.host, resolver.grants)
+                self.assertEqual(resolver.resolve("Raw", scope={"Site": "East"}).execution.result.attrs, ("East",))
+            elif output.attrs == ("East",):
+                result = run(outcome.plan, resolver.host, resolver.grants)
+                self.assertEqual(result.result.payload, "East:3")
+                with self.assertRaisesRegex(RuntimeErrorANCL, "attribute Site expected"):
+                    resolver.resolve("Raw", scope={"Site": "West"})
+            else:
+                with self.assertRaisesRegex(RuntimeErrorANCL, "invalid runtime attribute"):
+                    run(outcome.plan, resolver.host, resolver.grants)

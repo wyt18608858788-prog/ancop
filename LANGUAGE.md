@@ -49,13 +49,16 @@ must be positive. User programs and catalog declarations use the same parser.
   outside the compilation registry have no effect. A program can use a
   matching host type, and a local declaration may never change its definition.
   The Python resolver, compiler and Plan Checker share this type rule.
-- Types unify by nominal name, arity and pairwise attribute equality. Ordinary
-  identifiers are atoms. `$X` is a capability-local parameter, fresh for each
+- Types unify by nominal name, arity and pairwise attribute equality. Atoms use
+  the lexer identifier rule `[A-Za-z_][A-Za-z_0-9]*`. The same rule is applied
+  during lowering to both parsed source and structured declarations. `$X` is
+  a declared capability-local parameter, fresh for each
   candidate occurrence. Only a declared `given` may use `?`. Each position
   gets its own unknown, and all uses of that named fact refer to the same value.
   A goal must specify concrete attributes.
 - `require $X == Constant` and parameter equality constrain unification. A
-  well-formed contradiction such as `require Accrual == Cash` makes that
+  well-formed equality has two operands, each an atom or a declared parameter.
+  A well-formed contradiction such as `require Accrual == Cash` makes that
   candidate unsatisfiable. It remains a legal contract declaration and cannot
   invalidate unrelated goals. A malformed predicate, undeclared parameter or
   wrong port is a declaration error. `nonnegative(port)` applies to decimal

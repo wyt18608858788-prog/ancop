@@ -32,6 +32,32 @@ supplies attribute bindings. `requires` and `verifies` accept existing
 `Condition` objects for explicitly declared constraints. Resolve a goal as
 usual and handle its planning status and execution evidence.
 
+## 016A R1 output and execution rules
+
+The output port defaults to `result`. When `result` is an input parameter,
+declare a different output with `output_name="value"`, for example
+`@capability("Transform", version=1, effect="pure", output_name="value")`.
+Names must be ANCL identifiers. A collision is rejected when the function is
+decorated. `nonnegative(result)` refers to that input, and
+`unchanged(value, result)` names the actual output and input respectively.
+Structured equality requirements use the same atom and declared-parameter
+rules as text ANCL.
+
+Return a scalar when the output attributes have concrete bindings from the
+contract, plan or checked inputs. If an intermediate output still has an
+unbound attribute that the implementation must determine, return a `Value`
+with the output's actual nominal type, attributes and payload. Returning a
+scalar in that case raises a runtime error naming the missing parameter and
+the required return form. A returned `Value` retains its type and attributes.
+The Runtime checks them against all bindings already established by the plan
+and earlier execution before carrying any new attribute binding downstream.
+The public goal continues to require concrete attributes. `SAT` identifies a
+checked plan, and the execution may still fail on a return value or a runtime
+check.
+
+The comparison below records the original 016A measurements at
+`68854bab523e3b4f533a30eb4aefeec6cc34cd42`.
+
 ## Design boundary
 
 015 repeated identity in the capability declaration and `implement`, repeated

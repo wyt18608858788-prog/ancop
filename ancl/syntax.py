@@ -16,10 +16,19 @@ class Token:
     column: int
 
 
+ATOM_PATTERN = r"[A-Za-z_][A-Za-z_0-9]*"
 TOKEN = re.compile(
-    r"(?P<space>\s+|\#[^\n]*)|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|"
+    rf"(?P<space>\s+|\#[^\n]*)|(?P<id>{ATOM_PATTERN})|"
     r"(?P<int>[0-9]+)|(?P<symbol>==|[{}<>?,:;@$.()=])"
 )
+
+
+def atom(value):
+    return isinstance(value, str) and bool(re.fullmatch(ATOM_PATTERN, value))
+
+
+def valid_version(value):
+    return type(value) is int and 1 <= value <= 999_999_999
 
 
 def lex(source: str):
