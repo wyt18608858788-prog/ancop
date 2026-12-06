@@ -6,7 +6,7 @@ from typing import Callable
 
 from .evidence import EvidenceMapping, FieldProjection, SemanticIdentity
 from .ir import GoalIR
-from .syntax import Capability, Program, TypeDecl
+from .syntax import Capability, Condition, Port, Program, TypeDecl, TypeRef, atom, valid_version
 
 
 class CompileError(ValueError):
@@ -73,19 +73,32 @@ def index(items, key, label):
 def select_catalogs(imports, host):
     catalogs = []
     for name in index(imports, lambda name: name, "import"):
+        if not atom(name):
+            raise CompileError(f"invalid catalog name: {name!r}")
         if name not in host.catalogs:
             raise CompileError(f"unknown host catalog: {name}")
         catalogs.append(host.catalogs[name])
     return catalogs
 
 
+def check_type_declaration(decl):
+    if not isinstance(decl, TypeDecl) or not atom(decl.name):
+        raise CompileError(f"invalid type declaration: {decl!r}")
+    if (not isinstance(decl.dimensions, tuple) or not all(map(atom, decl.dimensions))
+            or len(set(decl.dimensions)) != len(decl.dimensions) or decl.payload not in ("decimal", "text")):
+        raise CompileError(f"{decl.name}: invalid dimensions or payload")
+
+
 def compilation_types(catalogs, host, local_types=()):
     """Validate participating declarations against all definitions of their names."""
     declarations = (*chain.from_iterable(catalog.types for catalog in catalogs), *local_types)
+    for decl in declarations:
+        check_type_declaration(decl)
     host_definitions = {decl.name: set() for decl in declarations}
     for catalog in host.catalogs.values():
         for decl in catalog.types:
             if decl.name in host_definitions:
+                check_type_declaration(decl)
                 host_definitions[decl.name].add(decl)
     for name, definitions in sorted(host_definitions.items()):
         if len(definitions) > 1:
@@ -93,46 +106,80 @@ def compilation_types(catalogs, host, local_types=()):
 
     types = index(declarations, lambda decl: decl.name, "type")
     for name, decl in types.items():
-        if len(set(decl.dimensions)) != len(decl.dimensions) or decl.payload not in {"decimal", "text"}:
-            raise CompileError(f"{name}: invalid dimensions or payload")
         if host_definitions[name] and decl not in host_definitions[name]:
             raise CompileError(f"{name}: cannot redefine a host type")
     return types
 
 
+def _attribute_allowed(value, parameters, *, dynamic=False):
+    return atom(value) or (isinstance(value, str) and (
+        (dynamic and value == "?") or (value.startswith("$") and value[1:] in parameters)
+    ))
+
+
 def check_type(ref, types, parameters=(), *, dynamic=False):
+    if not isinstance(ref, TypeRef) or not atom(ref.name) or not isinstance(ref.attrs, tuple):
+        raise CompileError(f"invalid type reference: {ref!r}")
     decl = types.get(ref.name)
     if decl is None or len(decl.dimensions) != len(ref.attrs):
-        raise CompileError(f"unknown type or incorrect arity: {ref}")
+        raise CompileError(f"unknown type or incorrect arity: {ref!r}")
     for attr in ref.attrs:
-        if (attr.startswith("$") and attr[1:] not in parameters) or (attr == "?" and not dynamic):
-            raise CompileError(f"invalid attribute {attr} in {ref}")
+        if not _attribute_allowed(attr, parameters, dynamic=dynamic):
+            raise CompileError(f"invalid attribute {attr!r} in type {ref.name}")
+
+
+def _dotted_name(value):
+    return isinstance(value, str) and all(map(atom, value.split(".")))
+
+
+def check_ports(cap):
+    if not isinstance(cap.output, Port) or not atom(cap.output.name):
+        raise CompileError(f"{cap.name}: invalid output port name")
+    if (not isinstance(cap.inputs, tuple) or any(not isinstance(p, Port) or not atom(p.name) for p in cap.inputs)
+            or len(cap.inputs) > 16):
+        raise CompileError(f"{cap.name}: invalid input ports or more than 16 inputs")
+    inputs = index(cap.inputs, lambda port: port.name, "input port")
+    if cap.output.name in inputs:
+        raise CompileError(f"{cap.name}: conflicting output name {cap.output.name!r}")
+    return inputs
+
+
+def _condition_parts(condition, capability, label):
+    if (not isinstance(condition, Condition) or not isinstance(condition.operation, str)
+            or not isinstance(condition.args, tuple) or not all(isinstance(arg, str) for arg in condition.args)):
+        raise CompileError(f"{capability}: invalid {label} {condition!r}")
+    return condition.operation, condition.args
 
 
 def check_contract(cap, types):
-    if cap.version < 1 or len(set(cap.parameters)) != len(cap.parameters):
-        raise CompileError(f"{cap.name}: invalid version or duplicate parameter")
-    if cap.effect not in EFFECTS or (cap.effect != "pure" and not cap.permission):
-        raise CompileError(f"{cap.name}: invalid effect or missing permission")
-    inputs = index(cap.inputs, lambda port: port.name, "input port")
-    if cap.output.name in inputs or len(inputs) > 16:
-        raise CompileError(f"{cap.name}: conflicting output name or more than 16 inputs")
+    if not atom(cap.name) or not valid_version(cap.version):
+        raise CompileError(f"{cap.name}: invalid capability name or version")
+    if (not isinstance(cap.parameters, tuple) or not all(map(atom, cap.parameters))
+            or len(set(cap.parameters)) != len(cap.parameters)):
+        raise CompileError(f"{cap.name}: invalid or duplicate parameter")
+    if (not isinstance(cap.effect, str) or cap.effect not in EFFECTS
+            or (cap.effect != "pure" and cap.permission is None)
+            or (cap.permission is not None and not _dotted_name(cap.permission))):
+        raise CompileError(f"{cap.name}: invalid effect or permission")
+    inputs = check_ports(cap)
     ports = (*cap.inputs, cap.output)
     for port in ports:
         check_type(port.type, types, cap.parameters)
     used = {a[1:] for p in ports for a in p.type.attrs if a.startswith("$")}
     if used != set(cap.parameters):
         raise CompileError(f"{cap.name}: unused type parameter")
+    if not isinstance(cap.requires, tuple) or not isinstance(cap.verifies, tuple):
+        raise CompileError(f"{cap.name}: invalid requirement or verification collection")
     for condition in cap.requires:
-        op, args = condition.operation, condition.args
+        op, args = _condition_parts(condition, cap.name, "requirement")
         if op == "==":
-            if len(args) != 2 or any(a == "?" or (a.startswith("$") and a[1:] not in used) for a in args):
+            if len(args) != 2 or not all(_attribute_allowed(a, used) for a in args):
                 raise CompileError(f"{cap.name}: invalid attribute requirement {condition}")
         elif not (op == "nonnegative" and len(args) == 1 and args[0] in inputs
                   and types[inputs[args[0]].type.name].payload == "decimal"):
             raise CompileError(f"{cap.name}: invalid requirement {condition}")
     for condition in cap.verifies:
-        op, args = condition.operation, condition.args
+        op, args = _condition_parts(condition, cap.name, "verification")
         if op not in {"equal", "unchanged"} or len(args) != 2 or args[0] != cap.output.name or args[1] not in inputs:
             raise CompileError(f"{cap.name}: invalid verification {condition}")
         ref_type = inputs[args[1]].type
@@ -154,6 +201,8 @@ def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalI
     declared = {key: [] for key in contracts}
     bound = {key: [] for key in contracts}
     for name, b in bindings.items():
+        if not _dotted_name(name) or not atom(b.capability) or not valid_version(b.version):
+            raise CompileError(f"invalid implementation binding: {b!r}")
         cap = contracts.get((b.capability, b.version))
         impl = host.implementations.get(name)
         if cap is None:
@@ -171,9 +220,13 @@ def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalI
         entry = Registered(cap, tuple(sorted(bound[key])))
         producers.setdefault(cap.output.type.name, []).append(entry)
     for port in index(program.givens, lambda p: p.name, "given").values():
+        if not atom(port.name):
+            raise CompileError(f"invalid given name: {port.name!r}")
         check_type(port.type, types, dynamic=True)
     goals = index(program.goals, lambda g: g.name, "goal")
     for goal in goals.values():
+        if not atom(goal.name):
+            raise CompileError(f"invalid goal name: {goal.name!r}")
         check_type(goal.output, types)
         if not set(goal.allow) <= EFFECTS or len(set(goal.allow)) != len(goal.allow):
             raise CompileError(f"{goal.name}: invalid effect allow list")

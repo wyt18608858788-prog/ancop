@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 
-from .syntax import Capability, Condition, Port, Program, TypeDecl, TypeRef
+from .syntax import Capability, Condition, Port, Program, TypeDecl, TypeRef, atom
 
 GOAL_SCHEMA = "ancl.goal.v0.2"
 PLAN_SCHEMA = "ancl.plan.v0.2"
@@ -94,11 +94,7 @@ def full_binding(inputs, output, parameters):
 
 
 def slot(value):
-    return bool(re.fullmatch(r"\?[0-9]+", value))
-
-
-def atom(value):
-    return bool(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", value))
+    return isinstance(value, str) and bool(re.fullmatch(r"\?[0-9]+", value))
 
 
 def step_checks(step):
