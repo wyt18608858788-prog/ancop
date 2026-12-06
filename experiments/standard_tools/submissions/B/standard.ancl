@@ -1,0 +1,11 @@
+type SurplusChange<Org,CurrentPeriod,ComparisonPeriod,Basis,Currency>: decimal;
+
+capability CompareSurplus<O,Now,Prior,C>@1 {
+    input {
+        current: Surplus<$O,$Now,Accrual,$C>;
+        comparison: Surplus<$O,$Prior,Accrual,$C>;
+    }
+    output result: SurplusChange<$O,$Now,$Prior,Accrual,$C>;
+    effect: pure;
+}
+implement CompareSurplus@1 = standard.compare;

@@ -1,0 +1,14 @@
+type OperationsReport<Org,CurrentPeriod,ComparisonPeriod,Basis,Currency>: text;
+
+capability FormatOperationsReport<O,Now,Prior,C>@1 {
+    input {
+        surplus: SurplusChange<$O,$Now,$Prior,Accrual,$C>;
+        current_revenue: Revenue<$O,$Now,Accrual,$C>;
+        comparison_revenue: Revenue<$O,$Prior,Accrual,$C>;
+        current_expense: Expense<$O,$Now,Accrual,$C>;
+        comparison_expense: Expense<$O,$Prior,Accrual,$C>;
+    }
+    output result: OperationsReport<$O,$Now,$Prior,Accrual,$C>;
+    effect: pure;
+}
+implement FormatOperationsReport@1 = report.format;
