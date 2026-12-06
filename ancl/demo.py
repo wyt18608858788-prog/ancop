@@ -87,8 +87,12 @@ def service_capacity(staff, rooms):
     return Value("ServiceCapacity", staff.attrs, min(staff.payload, rooms.payload))
 
 
-def demo(*, fault=None):
-    catalogs = {name: catalog(name) for name in ("finance", "assets", "service")}
+def demo(*, fault=None, catalogs=None):
+    """Build a demo host from fresh defaults or explicitly supplied parsed catalogs."""
+    if catalogs is None:
+        catalogs = {name: catalog(name) for name in ("finance", "assets", "service")}
+    else:
+        catalogs = dict(catalogs)
     contracts = {cap.key: cap for p in catalogs.values() for cap in p.capabilities}
 
     def expense(_, params):

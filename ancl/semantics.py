@@ -1,6 +1,7 @@
 """Trusted registry, ANCL lowering and executable effect policy."""
 from dataclasses import dataclass, field
 from decimal import Decimal
+from itertools import chain
 from typing import Callable
 
 from .evidence import EvidenceMapping, FieldProjection, SemanticIdentity
@@ -69,6 +70,36 @@ def index(items, key, label):
     return result
 
 
+def select_catalogs(imports, host):
+    catalogs = []
+    for name in index(imports, lambda name: name, "import"):
+        if name not in host.catalogs:
+            raise CompileError(f"unknown host catalog: {name}")
+        catalogs.append(host.catalogs[name])
+    return catalogs
+
+
+def compilation_types(catalogs, host, local_types=()):
+    """Validate participating declarations against all definitions of their names."""
+    declarations = (*chain.from_iterable(catalog.types for catalog in catalogs), *local_types)
+    host_definitions = {decl.name: set() for decl in declarations}
+    for catalog in host.catalogs.values():
+        for decl in catalog.types:
+            if decl.name in host_definitions:
+                host_definitions[decl.name].add(decl)
+    for name, definitions in sorted(host_definitions.items()):
+        if len(definitions) > 1:
+            raise CompileError(f"{name}: conflicting host type definitions")
+
+    types = index(declarations, lambda decl: decl.name, "type")
+    for name, decl in types.items():
+        if len(set(decl.dimensions)) != len(decl.dimensions) or decl.payload not in {"decimal", "text"}:
+            raise CompileError(f"{name}: invalid dimensions or payload")
+        if host_definitions[name] and decl not in host_definitions[name]:
+            raise CompileError(f"{name}: cannot redefine a host type")
+    return types
+
+
 def check_type(ref, types, parameters=(), *, dynamic=False):
     decl = types.get(ref.name)
     if decl is None or len(decl.dimensions) != len(ref.attrs):
@@ -113,19 +144,9 @@ def check_contract(cap, types):
 
 
 def lower(program: Program, host: Host, goal_name=None) -> tuple[Registry, GoalIR]:
-    catalogs = []
-    for name in program.imports:
-        if name not in host.catalogs:
-            raise CompileError(f"unknown host catalog: {name}")
-        catalogs.append(host.catalogs[name])
+    catalogs = select_catalogs(program.imports, host)
     modules = [*catalogs, program]
-    types = index((t for m in modules for t in m.types), lambda t: t.name, "type")
-    host_types = {t.name: t for catalog in host.catalogs.values() for t in catalog.types}
-    for t in types.values():
-        if len(set(t.dimensions)) != len(t.dimensions) or t.payload not in {"decimal", "text"}:
-            raise CompileError(f"{t.name}: invalid dimensions or payload")
-        if t.name in host_types and host_types[t.name] != t:
-            raise CompileError(f"{t.name}: cannot redefine a host type")
+    types = compilation_types(catalogs, host, program.types)
     contracts = index((c for m in modules for c in m.capabilities), lambda c: c.key, "contract")
     for cap in contracts.values():
         check_contract(cap, types)
