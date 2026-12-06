@@ -2,12 +2,30 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
-from ancl.demo import SOURCE_ORIGINS, read_decimal
+from ancl.demo import SOURCE_ORIGINS, subtract
+from ancl.semantics import Value
 
 DIMENSIONS = ("Org", "Period", "Basis", "Currency")
 Scope = tuple[str, str, str, str]
 DEFAULT = ("Cardiology", "M2026_01", "Accrual", "CNY")
+
+
+def finance_amount(value: Value) -> Value:
+    amount = value.payload
+    if (not isinstance(amount, Decimal) or not amount.is_finite()
+            or not -2 <= amount.as_tuple().exponent <= 0 or amount.adjusted() >= 36):
+        raise ValueError(f"{value.type_name}: invalid finance amount (finite, up to 36 integer and 2 fractional digits)")
+    if value.type_name in {"Revenue", "Expense", "BudgetSpend"} and amount < 0:
+        raise ValueError(f"{value.type_name}: invalid finance amount (must be nonnegative)")
+    return value
+
+
+def calculate_surplus(revenue: Value, expense: Value) -> Value:
+    # The difference of two nonnegative amounts in this domain fits the same
+    # signed domain. The existing 38-digit subtract traps any inexact operation.
+    return finance_amount(subtract(revenue, expense, "Surplus"))
 
 
 @dataclass(frozen=True)
@@ -16,11 +34,19 @@ class Feeds:
     archive: Mapping[tuple[str, Scope], str]
     origins: Mapping[str, frozenset[str]]
 
-    def read(self, kind: str, scope: Scope):
+    def read(self, kind: str, scope: Scope) -> Value:
         rows = self.archive if kind == "Reference" else self.ledger
-        if (kind, scope) not in rows:
-            raise ValueError(f"missing {kind} for {scope}")
-        return read_decimal(rows, kind, scope)
+        try:
+            raw = rows[kind, scope]
+        except KeyError:
+            raise ValueError(f"missing {kind} for {scope}") from None
+        if not isinstance(raw, str):
+            raise ValueError(f"{kind}: invalid finance amount (expected decimal text)")
+        try:
+            value = Decimal(raw)
+        except InvalidOperation:
+            raise ValueError(f"{kind}: invalid finance amount (invalid decimal text)") from None
+        return finance_amount(Value(kind, scope, value))
 
     def has_reference(self, scope: Scope) -> bool:
         return ("Reference", scope) in self.archive

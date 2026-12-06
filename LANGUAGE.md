@@ -39,8 +39,16 @@ must be positive. User programs and catalog declarations use the same parser.
 
 - `use` selects a known host catalog. Type names and capability name-version
   pairs are unique in the selected declarations. Port names, dimensions and
-  capability parameters are unique in their respective scopes. A program cannot
-  redefine a trusted host type with a different declaration.
+  capability parameters are unique in their respective scopes. Repeated `use`
+  of the same catalog is an error.
+- Each type name declared by the program or an imported catalog enters its
+  compilation registry. All host declarations of that name must agree on the
+  ordered dimensions and payload. An identical declaration in an unimported
+  catalog is compatible. An inconsistent declaration in any host catalog
+  rejects compilation, irrespective of catalog order. Conflicts of names
+  outside the compilation registry have no effect. A program can use a
+  matching host type, and a local declaration may never change its definition.
+  The Python resolver, compiler and Plan Checker share this type rule.
 - Types unify by nominal name, arity and pairwise attribute equality. Ordinary
   identifiers are atoms. `$X` is a capability-local parameter, fresh for each
   candidate occurrence. Only a declared `given` may use `?`. Each position

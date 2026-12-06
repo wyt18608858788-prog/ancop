@@ -1,11 +1,10 @@
 """Trusted controls for the synthetic monthly-surplus comparison."""
 
 from ancl.core import PlanningError
-from ancl.demo import subtract
 from ancl.evidence import Lineage, assess_independence, scalar_representation_equal, scalar_value_equal
 from ancl.reference import checked_amount
 
-from .data import DEFAULT, DIMENSIONS, fixture, scope_key
+from .data import DEFAULT, DIMENSIONS, calculate_surplus, fixture, scope_key
 from .host import finance_resolver
 
 
@@ -27,7 +26,7 @@ def monthly_python(scope, feeds):
     revenue, expense = feeds.read("Revenue", key), feeds.read("Expense", key)
     if min(checked_amount(revenue, "Revenue", key), checked_amount(expense, "Expense", key)) < 0:
         raise ValueError("revenue and expense must be nonnegative")
-    amount = subtract(revenue, expense, "Surplus").payload
+    amount = calculate_surplus(revenue, expense).payload
     if not feeds.has_reference(key):
         return amount, "UNVERIFIED"
     reference = checked_amount(feeds.read("Reference", key), "Reference", key)

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .core import PlanningResult, SearchLimits, run, solve_goal
 from .runtime import Execution
-from .semantics import EXECUTABLE_EFFECTS, CompileError, Host, index
+from .semantics import EXECUTABLE_EFFECTS, CompileError, Host, compilation_types, select_catalogs
 from .syntax import TOKEN, Goal, Program, TypeRef
 
 
@@ -36,19 +36,13 @@ class Resolver:
         self._types()
 
     def _types(self):
-        missing = set(self.catalogs) - self.host.catalogs.keys()
-        if missing:
-            raise CompileError(f"unknown host catalogs: {sorted(missing)}")
-        return index((decl for name in self.catalogs for decl in self.host.catalogs[name].types),
-                     lambda decl: decl.name, "type across selected catalogs")
+        return compilation_types(select_catalogs(self.catalogs, self.host), self.host)
 
     def goal(self, target: str, *, scope: Mapping[str, str]) -> Program:
         """Bind dimension names in the registered declaration's order."""
         decl = self._types().get(target) if isinstance(target, str) else None
         if decl is None:
             raise CompileError(f"unknown registered target: {target!r}")
-        if len(set(decl.dimensions)) != len(decl.dimensions):
-            raise CompileError(f"{target}: ambiguous declared dimensions")
         if not isinstance(scope, Mapping) or any(not isinstance(key, str) for key in scope):
             raise CompileError("scope must map dimension names to concrete atoms")
         scope = dict(scope)

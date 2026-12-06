@@ -52,7 +52,8 @@ any hospital's books or the authenticity or legality of real source records.
 
 ## Source expression measurement
 
-Install optional `tiktoken==0.12.0` in the measurement environment, then run
+The following table records task 014 at `52fd2c8e3c974b6c0ca4e053ef65c7b04d7039d1`.
+To reproduce it against that source, install optional `tiktoken==0.12.0`, then run
 `python -B -m experiments.semantic_finance.tokens`. The script counts Unicode
 characters and `o200k_base` source tokens with LF endings. It excludes shared
 setup, catalog implementations and fixture data. The ANCL and goal examples
@@ -123,6 +124,66 @@ host construction and maintenance are additional costs outside the timed
 agent task. The prototype supports further evaluation of reuse across tasks.
 This pair provides insufficient evidence to expand the architecture.
 
+## R1 finance and execution follow-up
+
+The monthly fixture accepts decimal text representing finite amounts with
+up to 36 integer positions and zero, one or two fractional places. The
+accepted Decimal exponents are `0`, `-1` and `-2`. Revenue, expense and budget
+spend must be nonnegative. A reference and a computed surplus may be signed.
+The inclusive magnitude limit is `10^36 - 0.01`, and signed zero, trailing
+zeros and scale within the admitted range retain their representations.
+Inputs outside the domain fail at the shared feed boundary. The result of
+subtracting two nonnegative inputs in this domain fits the signed domain,
+including at opposite endpoints. The existing 38-digit subtraction with
+an `Inexact` trap therefore suffices. Both controls check the result domain.
+Numeric equality, exact representation and independent origin remain required
+for whole-value reconciliation evidence. This is a fixture finance rule.
+
+The monthly host reuses one immutable parsed `finance` program. Each call
+builds its own catalog map, adapters for the current feeds and grant scope.
+Use `finance_catalog.cache_clear()` in the trusted host between initialization
+batches after changing a definition. The next host parses the current finance
+catalog. Existing hosts retain the program they were built with. Plans,
+results and evidence are produced afresh on each normal business call.
+
+R1 re-executed the two sealed task-014 submissions with the new feed contract.
+Both reproduced 14/14 frozen results and each passed 13/13 supplemental
+precision, representation and invalid-amount cases. The original evaluator,
+submissions, traces and observed model results are retained as task-014
+evidence. R1 made no model calls.
+
+```sh
+python -B -m experiments.semantic_finance.benchmark
+```
+
+The same benchmark code ran before edits at the R1 starting commit and again
+with the R1 changes. The reports below are medians in microseconds on the same
+Windows host (i5-13490F), Python 3.14.3 and the default verified `300.00` scope.
+Initial phase timings use 15 fresh processes and exclude Python startup and
+imports. Warm numbers use 300 samples after warmup. Full business calls ran in
+alternating order. Stage measurements instrument the existing catalog reads and
+both execution paths still carry out their actual checks.
+
+| Stage | Before (µs) | R1 (µs) |
+| --- | ---: | ---: |
+| First staged call, total | 6,621.80 | 6,081.10 |
+| First host build, including catalog load | 4,984.20 | 4,367.40 |
+| First catalog read and parse | 4,899.80 (3 catalogs) | 4,281.80 (1 catalog) |
+| Repeated host build, including catalog load | 1,318.75 | 49.90 |
+| Repeated catalog read and parse | 1,263.00 (3 catalogs) | 0 (0 catalogs) |
+| Repeated goal construction | 13.90 | 21.60 |
+| Repeated solving and compile-time plan check | 666.00 | 688.40 |
+| Repeated runtime plan check | 213.10 | 253.80 |
+| Repeated runtime work after plan check | 218.70 | 291.95 |
+| Repeated ANCOP business call, total | 2,456.45 | 1,310.80 |
+| Repeated direct Python business call, total | 13.75 | 16.80 |
+
+The runtime row includes adapter calls, scope and amount validation, and
+evidence. Stage medians and independently timed business calls can differ.
+Removing repeated catalog parsing reduced the ANCOP business call median by
+46.6 percent in this fixture. Direct Python remained faster for this small,
+fixed workflow. The timing covers an in-memory synthetic case on one host.
+
 ## 中文摘要
 
 程序化接口使用已登记的名义类型和具名维度，直接构造 `Program`。原有求解、计划检查、
@@ -130,3 +191,5 @@ This pair provides insufficient evidence to expand the architecture.
 负结余和独立勾稽边界。新写法在本例中减少了字符，源代码 Token 增加了一个。
 两组真实编程均通过 14 项冻结判据。ANCOP 组正常业务入口确实通过原有编译执行链路，
 交付代码较短，但本地单次业务调用更慢。一次配对结果不足以证明开发效率优势。
+R1 统一类型冲突判定和财务精度边界，并复用已解析的财务目录。相同环境下重复业务调用
+中位耗时下降 46.6%。求解、计划检查、运行和证据处理仍在每次调用中执行。
